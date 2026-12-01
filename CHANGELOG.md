@@ -1,3 +1,8 @@
+## [0.46.0](https://github.com/aragon/app-backend/compare/v0.45.0...v0.46.0) (2026-11-30)
+
+### Features
+
+* add simulation of safe actions ([#1718](https://github.com/aragon/app-backend/issues/1718)) ([0a4c368](https://github.com/aragon/app-backend/commit/0a4c36845905e40c2e5c7447091a739a37f937ee))
 ## [0.45.0](https://github.com/aragon/app-backend/compare/v0.44.0...v0.45.0) (2026-11-23)
 
 ### Features
