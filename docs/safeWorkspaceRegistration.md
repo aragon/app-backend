@@ -98,6 +98,12 @@ and swallows its errors, a crawler can stop partway, the creation block may not 
 can stop past its first page when the budget runs out, and the `safe.track` job is dropped after its
 last retry. Each leaves a tracked Safe without one of its two stamps.
 
+A transfer crawl that stops short - a crawler stopped on a range it could not read, or the job failed - fails the
+`daoTransactions` job of a registered Safe, so the queue's bounded retry runs it again, resuming from its saved
+progress (6 attempts within about a minute, the same retry `safe.track` and `safe.refresh` use). A DAO's job keeps
+swallowing its failures. Every stop is logged. The repair below is the fallback once the retries are spent, and the
+only recovery for the other failures.
+
 So when an open finds a tracked Safe missing either stamp, the backend queues `safe.track` again with
 `repair: true`. Repair mode:
 
@@ -133,6 +139,41 @@ it is opened:
 With few tracked Safes this costs a handful of budget units in total. If their number grows by much
 before release, gate backfills on the global Safe budget's remaining headroom so a burst of
 re-syncs cannot crowd out users' Safe reads.
+
+## Troubleshooting a Safe that stays `indexed: false`
+
+`tracked: true` with `indexed: false` means the Safe is registered and at least one part of its first sync is
+missing. Ask the admin API where it stands:
+
+```
+GET <admin-api>/safes/:network/:address
+```
+
+It answers from the store alone: `daoSafe`, `synced`, the `SafeAccount` fields (`tracked`, `source`, `blocked`,
+`blockNumber`, `lastSeenAt`, both stamps, `historyFetchedAt`, `queueFetchedAt`), and each transfer crawler's
+`lastSync`. Read it as follows:
+
+| What it shows | What is wrong | Where to look |
+| --- | --- | --- |
+| `historyBackfilledAt: null` | The history backfill never completed: no Safe API key on the worker, the Safe unknown to the Safe transaction service (404), or the budget ran out mid-backfill | `aragon-dao` logs for `safe.refresh` jobs (`Message dropped after the last attempt`) and Safe API errors |
+| `transfersSyncedAt: null`, a crawler's `lastSync` behind the head | A transfer crawler stopped on a range it could not read. The queue retries the job for about a minute | `Crawler stopped on a range it could not read…`, `Safe transfer crawl stopped short`, then the queue's `Message handler failed; retry scheduled` / `Message dropped after the last attempt` |
+| `transfersSyncedAt: null`, `blockNumber: null` | The Safe's creation block could not be found, so nothing was crawled | `No creation block for the Safe, transfer crawl skipped` |
+| `transfersSyncedAt: null`, no crawler record at all | The transfer job never ran: no `aragon-dao` worker consumes the queue | Worker process and RabbitMQ connection |
+| Both stamps set but `/query/accounts` still `indexed: false` | The app's lookup is cached (5 minutes), or the Safe is no longer `tracked` | Reload, or check `tracked` and `blocked` |
+
+Logz.io searches: the crawler's name finds every line of one crawler, e.g.
+`"tokenDeposit-ethereum-sepolia-0x…"`; `meta.service:"service:aragon-dao:DaoTransactions" AND level:(error OR warn)`
+finds the transfer job's failures and retries. The worker logs to its console too, which is all there is locally
+without a `LOGZIO_KEY`.
+
+Once the cause is gone:
+
+- **Transfers only** - `POST <admin-api>/queue/dao-transactions/:address/:network` crawls them again, resuming from
+  the saved progress. No Safe API budget.
+- **The whole first sync** - `POST <admin-api>/safes/:network/:address` re-registers the Safe and queues it in full,
+  history backfill included.
+- **Or wait** - the next workspace open repairs it, at most once a day per Safe (counted from `lastSeenAt`; setting
+  it to `null` makes the next open repair it).
 
 ## Stored per Safe (`SafeAccount`)
 

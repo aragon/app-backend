@@ -1,5 +1,6 @@
 import SafeAdminController from '@admin-api/controllers/safe'
 import { Models } from '@dbModels'
+import ConfigIndexerHelper from '@helpers/configIndexer'
 import RabbitMQHelper from '@helpers/rabbitMQ'
 import logger from '@logger'
 import RabbitMQ from '@modules/rabbitMQ'
@@ -181,6 +182,63 @@ describe('Controller: SafeAdmin', () => {
       tracked: true,
       blocked: false,
       source: ISafeAccountSource.admin,
+    })
+  })
+
+  describe('status', () => {
+    const crawler = (builder: 'tokenDeposit' | 'tokenWithdraw' | 'nativeDeposit') =>
+      ConfigIndexerHelper.builders[builder](NETWORK, SAFE)
+
+    it('reports a Safe it does not know', async () => {
+      expect(await SafeAdminController.status(params)).to.deep.equal({
+        network: NETWORK,
+        address: SAFE,
+        daoSafe: false,
+        synced: false,
+        account: null,
+        crawlers: [
+          { service: crawler('tokenDeposit'), lastSync: null, updatedAt: null },
+          { service: crawler('tokenWithdraw'), lastSync: null, updatedAt: null },
+          { service: crawler('nativeDeposit'), lastSync: null, updatedAt: null },
+        ],
+      })
+    })
+
+    it('names what a stuck first sync is missing: a crawler behind the head, no transfer stamp', async () => {
+      await Models.SafeAccount.claim(NETWORK, SAFE, new Date())
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date())
+      await Models.ConfigIndexer.create({ network: NETWORK, service: crawler('tokenDeposit'), lastSync: 120 })
+      await Models.ConfigIndexer.create({ network: NETWORK, service: crawler('tokenWithdraw'), lastSync: 500 })
+      // Another Safe's crawler is not reported.
+      await Models.ConfigIndexer.create({
+        network: NETWORK,
+        service: ConfigIndexerHelper.builders.nativeDeposit(NETWORK, DAO),
+        lastSync: 500,
+      })
+
+      const status = await SafeAdminController.status(params)
+
+      expect(status).to.include({ daoSafe: false, synced: false })
+      expect(status.account).to.include({
+        tracked: true,
+        source: ISafeAccountSource.workspace,
+        transfersSyncedAt: null,
+      })
+      expect(status.account?.historyBackfilledAt).to.be.instanceOf(Date)
+      expect(status.crawlers.map(item => [item.service, item.lastSync])).to.deep.equal([
+        [crawler('tokenDeposit'), 120],
+        [crawler('tokenWithdraw'), 500],
+        [crawler('nativeDeposit'), null],
+      ])
+    })
+
+    it('reports a synced Safe of a DAO', async () => {
+      await seedDaoUse('Safe process')
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date())
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date())
+
+      expect(await SafeAdminController.status(params)).to.include({ daoSafe: true, synced: true })
     })
   })
 

@@ -761,6 +761,33 @@ describe('Module: blockchainLogCrawler', () => {
       expect(crawler['crawlSetting'].shutdown).to.be.true
       expect(result.logs).to.be.empty
       expect(result.toBlock).to.equal(200)
+      // A recognised RPC error reaches no onError, so the stop is logged here or not at all.
+      const stopLog = logWarn
+        .getCalls()
+        .find(call => String(call.args[0]).startsWith('Crawler stopped on a range it could not read'))
+      expect(stopLog, 'the stop was not logged').to.exist
+      expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: 200, error: rpcError.error })
+    })
+
+    it('logs the stop when the batch request itself throws', async () => {
+      const crawler = new BlockchainLogCrawler({
+        ...crawlerConfig,
+        events: [
+          { topic: '0xTopic', event: 'Test', config: [{ abi: ['event Test()'], handler: sandbox.stub().resolves() }] },
+        ],
+      })
+      crawler['crawlSetting'].batchSize = 100
+      sandbox.stub(crawler, 'executeBatchRequest').rejects(new Error('socket hang up'))
+      sandbox.stub(crawler, 'handleErrors').resolves()
+
+      await crawler.getLogsByBatch(100, 200)
+
+      expect(crawler['crawlSetting'].shutdown).to.be.true
+      const stopLog = logWarn
+        .getCalls()
+        .find(call => String(call.args[0]).startsWith('Crawler stopped on a range it could not read'))
+      expect(stopLog, 'the stop was not logged').to.exist
+      expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: 200, error: 'socket hang up' })
     })
 
     it('should handle exceptions during execution', async () => {

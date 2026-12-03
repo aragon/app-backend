@@ -361,16 +361,34 @@ class BlockchainLogCrawler {
 
         const error = failedResponses[0].error
         await this.handleErrors(error)
-        this.crawlSetting.shutdown = true
+        this.stopOnFailedRange(currentBlock, toBlock, error)
         break
       } catch (error) {
         await this.handleErrors(error)
-        this.crawlSetting.shutdown = true
+        this.stopOnFailedRange(currentBlock, toBlock, error)
         break
       }
     }
 
     return { logs: allLogs, toBlock }
+  }
+
+  /**
+   * End this run on a range that could not be read. The next run resumes from the last saved block. Logged
+   * here because `handleErrors` reports only errors it does not recognise: a network or RPC failure would
+   * otherwise stop the crawler without a trace.
+   */
+  stopOnFailedRange(fromBlock: number, toBlock: number, error: unknown) {
+    this.crawlSetting.shutdown = true
+    logger.warn(
+      'Crawler stopped on a range it could not read, the next run resumes from the last saved block',
+      llo({
+        ...this.parseCrawlerInfoLog(),
+        fromBlock,
+        toBlock,
+        error: error instanceof Error ? error.message : error,
+      }),
+    )
   }
 
   async getLogsWithoutTopics(currentBlock: number, latestBlock: number) {

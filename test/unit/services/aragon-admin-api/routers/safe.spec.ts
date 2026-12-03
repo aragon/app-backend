@@ -79,6 +79,18 @@ describe('Router: SafeAdmin', () => {
     expect(response.status).to.equal(502)
   })
 
+  it('reads the sync state of a Safe for an admin only, with a checksummed address', async () => {
+    const status = sandbox.stub(SafeAdminController, 'status').resolves({ synced: false } as any)
+
+    const denied = await supertest(createApp(false).callback()).get(path)
+    const response = await supertest(createApp().callback()).get(`/safes/${NETWORK}/${SAFE.toLowerCase()}`)
+
+    expect(denied.body.code).to.equal(ErrorKeyEnum.accessDenied)
+    expect(response.status).to.equal(200)
+    expect(response.body).to.deep.equal({ synced: false })
+    expect(status.calledOnceWith({ network: NETWORK, address: SAFE })).to.be.true
+  })
+
   for (const method of ['post', 'delete'] as const) {
     it(`requires an admin for ${method}`, async () => {
       const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
