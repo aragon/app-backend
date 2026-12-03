@@ -60,24 +60,25 @@ DAO assets, transactions and metrics are keyed by the DAO address, and its membe
 that registration does not touch.
 
 Registration only adds what such a Safe never had, its own transfers and assets, and whatever
-history it lacks. Its owners are already stored by the DAO association, so registering it:
+history it lacks. It goes through exactly the same checks as any other Safe - the onchain Safe check
+and a slot of the hourly cap. Being a DAO's Safe is decided from `Plugin` and `Setting` rows anyone
+can create by installing a DAO, so it vouches for nothing. Past the cap it is `deferred`, and its
+coverage stays the queue's status meanwhile.
 
-- skips the onchain Safe check - it is a known Safe,
-- runs its first sync in repair mode: the transfer crawl, plus the backfill only if no backfill ever
-  completed for it. A DAO process Safe never got one from its association, and a body Safe's may
-  have stopped early;
-- takes a slot of the hourly cap only when that backfill will run, since only the backfill spends
-  Safe API budget. Past the cap it is `deferred`, and its coverage stays the queue's status meanwhile.
+Every workspace registration queues its first sync in repair mode, which backfills only when no
+backfill completed. A Safe whose history its DAO association already backfilled therefore only
+crawls its transfers, with no Safe API budget spent again. A DAO process Safe never got a backfill
+from its association, and a body Safe's may have stopped early; both get one.
 
 ## Guards
 
 - **Idempotent claim.** `SafeAccount.claim` flips `tracked` atomically; only the request that flips
   it queues the first sync, however many workspaces open at once.
-- **Onchain check first.** A Safe no DAO uses is read from chain through the gateway (cached, no Safe
-  API budget) before anything is written.
+- **Onchain check first.** Every Safe, a DAO's included, is read from chain through the gateway
+  (cached, no Safe API budget) before anything is written.
 - **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) slots per hour across every caller,
-  one for each workspace registration or repair that will run a history backfill. Zero turns them
-  off. Admin registration is not capped.
+  one for each workspace registration, and one for each repair that will run a history backfill.
+  Zero turns them off. Admin registration is not capped.
 - **Admin removal sticks.** `DELETE /safes/:network/:address` sets `blocked`; only an admin add
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the

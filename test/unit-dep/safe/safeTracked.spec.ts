@@ -475,7 +475,10 @@ describe('Safe tracking', function () {
       source: ISafeAccountSource.workspace,
       blocked: false,
     })
-    expect(queued(EnumQueueName.safeTrack).map(message => message.payload.params)).to.deep.equal([account])
+    // Repair mode backfills only when no backfill completed - for a new Safe, always.
+    expect(queued(EnumQueueName.safeTrack).map(message => message.payload.params)).to.deep.equal([
+      { ...account, repair: true },
+    ])
 
     await SafeTrackingModule.start(queued(EnumQueueName.safeTrack)[0].payload.params)
 

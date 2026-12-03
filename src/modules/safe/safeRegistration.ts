@@ -18,7 +18,6 @@ import config from '@config'
 import { Models } from '@dbModels'
 import RabbitMQHelper from '@helpers/rabbitMQ'
 import logger from '@logger'
-import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
 import {
   EnumQueueName,
@@ -103,7 +102,7 @@ const SafeRegistrationModule = {
         }
 
         try {
-          return await SafeRegistrationModule._claim(account, now, !row?.historyBackfilledAt)
+          return await SafeRegistrationModule._claim(account, now)
         } catch (error) {
           logger.warn('Unable to register a Safe for a workspace', llo({ ...account, error }))
           return { ...account, status: ISafeRegistrationStatus.unavailable }
@@ -164,41 +163,34 @@ const SafeRegistrationModule = {
   /**
    * Check, take a slot of the hourly cap, claim, queue - each step undone if a later one fails.
    *
-   * A Safe some DAO uses as a body or process skips the check: it is a known Safe, and its owners are
-   * already stored. Its first sync runs in repair mode, so it backfills only if no backfill completed;
-   * only then, when it will spend Safe API budget, does it take a slot of the cap. Otherwise only the
-   * transfer crawl it never had runs.
+   * Every Safe takes the same path, a DAO's Safe included: being a DAO's Safe is decided from rows
+   * anyone can create by installing a DAO, so it vouches for nothing. The first sync is queued in
+   * repair mode, which backfills only when no backfill completed - so a Safe whose history its DAO
+   * association already backfilled crawls its transfers without spending Safe API budget again.
    */
-  async _claim(account: SafeRef, now: number, backfill: boolean): Promise<ISafeRegistrationResult> {
+  async _claim(account: SafeRef, now: number): Promise<ISafeRegistrationResult> {
     const { network, address } = account
-    const daoSafe = await SafeBodyMembersModule.isTracked(address, network)
-
-    if (!daoSafe) {
-      try {
-        await SafeRegistrationModule._checkSafe(account, now)
-      } catch (error) {
-        const safeError = SafeReadRequestModule.getError(error)
-        if (!safeError) throw error
-        const unsupported = [ISafeErrorCode.notFound, ISafeErrorCode.unsupportedChain].includes(safeError.code)
-        return {
-          ...account,
-          status: unsupported ? ISafeRegistrationStatus.unsupported : ISafeRegistrationStatus.unavailable,
-          error: { code: safeError.code },
-          ...(safeError.retryAfter != null && { retryAfter: safeError.retryAfter }),
-        }
+    try {
+      await SafeRegistrationModule._checkSafe(account, now)
+    } catch (error) {
+      const safeError = SafeReadRequestModule.getError(error)
+      if (!safeError) throw error
+      const unsupported = [ISafeErrorCode.notFound, ISafeErrorCode.unsupportedChain].includes(safeError.code)
+      return {
+        ...account,
+        status: unsupported ? ISafeRegistrationStatus.unsupported : ISafeRegistrationStatus.unavailable,
+        error: { code: safeError.code },
+        ...(safeError.retryAfter != null && { retryAfter: safeError.retryAfter }),
       }
     }
 
-    let slot: string | null = null
-    if (!daoSafe || backfill) {
-      slot = await SafeRegistrationModule._takeSlot(now)
-      if (!slot) {
-        logger.warn('Workspace Safe registration cap reached for this hour', llo({ network, address }))
-        return {
-          ...account,
-          status: ISafeRegistrationStatus.deferred,
-          retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
-        }
+    const slot = await SafeRegistrationModule._takeSlot(now)
+    if (!slot) {
+      logger.warn('Workspace Safe registration cap reached for this hour', llo({ network, address }))
+      return {
+        ...account,
+        status: ISafeRegistrationStatus.deferred,
+        retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
       }
     }
     const refund = () => SafeRegistrationModule._refund(slot)
@@ -214,7 +206,7 @@ const SafeRegistrationModule = {
     }
 
     try {
-      await SafeRegistrationModule._queueStart(account, daoSafe)
+      await SafeRegistrationModule._queueStart(account, true)
     } catch (error) {
       // A tracked Safe whose first sync never runs would answer `tracked` forever, so hand it back.
       logger.warn('Unable to queue the first sync of a workspace Safe', llo({ network, address, error }))
@@ -227,7 +219,7 @@ const SafeRegistrationModule = {
       }
     }
 
-    logger.info('Safe registered by a workspace', llo({ network, address, daoSafe }))
+    logger.info('Safe registered by a workspace', llo({ network, address }))
     return { ...account, status: ISafeRegistrationStatus.registered }
   },
 
