@@ -27,6 +27,8 @@ const WorkspaceSchema = {
 
   accounts: Joi.object({ accounts }),
 
+  track: Joi.object({ accounts }),
+
   governances: Joi.object({ accounts }),
 
   assets: Joi.object({

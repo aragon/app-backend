@@ -9,6 +9,7 @@ import {
   ErrorKeyEnum,
   IPluginInterfaceType,
   IPluginStatus,
+  ISafeAccountSource,
   ISafeReadKind,
   ISettingStatus,
   NetworksEnum,
@@ -164,6 +165,23 @@ describe('Controller: SafeAdmin', () => {
     expect((SafeReadRequestModule.send as sinon.SinonStub).notCalled).to.be.true
     expect(send.notCalled).to.be.true
     await expect(SafeAdminController.remove(params)).to.be.rejectedWith(ErrorKeyEnum.notFound)
+  })
+
+  it('blocks a removed Safe from workspace registration until an admin adds it again', async () => {
+    sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const id = Models.SafeAccount.buildId(NETWORK, SAFE)
+
+    await SafeAdminController.add(params)
+    await SafeAdminController.remove(params)
+    expect(await Models.SafeAccount.findOne({ id }).lean()).to.include({ tracked: false, blocked: true })
+    expect(await Models.SafeAccount.claim(NETWORK, SAFE, new Date())).to.be.false
+
+    await SafeAdminController.add(params)
+    expect(await Models.SafeAccount.findOne({ id }).lean()).to.include({
+      tracked: true,
+      blocked: false,
+      source: ISafeAccountSource.admin,
+    })
   })
 
   for (const kind of ['SPP body', 'Safe process'] as const) {

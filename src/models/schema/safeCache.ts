@@ -95,6 +95,11 @@ export default class SafeCache extends Model {
     return `safe|budget|global|${this.hourBucket(now)}`
   }
 
+  /** The hourly count of Safes workspaces registered. A separate bucket: it limits registrations, not upstream calls. */
+  static registrationBudgetId(now: number): string {
+    return `safe|budget|registration|${this.hourBucket(now)}`
+  }
+
   /**
    * Add one upstream call to the current hour, charged only while the bucket is below the limit.
    *

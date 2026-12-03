@@ -211,7 +211,40 @@ export interface IQueueSafeSync {
   historyPages?: number
 }
 
-/** An admin-registered Safe to start tracking. */
+/** Who registered a Safe for tracking. A row registered before this was recorded holds null and reads as admin. */
+export enum ISafeAccountSource {
+  admin = 'admin',
+  workspace = 'workspace',
+}
+
+/** What `POST /v2/workspaces/track` did with one account. */
+export enum ISafeRegistrationStatus {
+  /** An indexed DAO. It needs no registration. */
+  dao = 'dao',
+  /** Registered before this request, by an admin or an earlier workspace. */
+  tracked = 'tracked',
+  /** Registered by this request. Its first sync has been queued. */
+  registered = 'registered',
+  /** A Safe this request could not register this hour. Asking again after `retryAfter` registers it. */
+  deferred = 'deferred',
+  /** Not a Safe, a chain with no Safe transaction service, or a Safe an admin removed. Asking again changes nothing. */
+  unsupported = 'unsupported',
+  /** The Safe check or the job queue failed right now. Asking again may register it. */
+  unavailable = 'unavailable',
+}
+
+export interface ISafeRegistrationResult {
+  network: NetworksEnum
+  /** Checksummed. */
+  address: string
+  status: ISafeRegistrationStatus
+  /** Seconds to wait before asking again, for `deferred` and a rate-limited `unavailable`. */
+  retryAfter?: number
+  /** Why the Safe check failed, for `unsupported` and `unavailable` when a Safe error says so. */
+  error?: { code: string }
+}
+
+/** A registered Safe to start tracking. */
 export interface IQueueSafeTrack {
   network: NetworksEnum
   /** Checksummed. */

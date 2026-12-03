@@ -1,6 +1,7 @@
 import { Models } from '@dbModels'
-import { NetworksEnum } from '@types'
+import { ISafeAccountSource, NetworksEnum } from '@types'
 import { expect } from 'chai'
+import * as sinon from 'sinon'
 
 const NETWORK = NetworksEnum.ethereumSepolia
 const SAFE = '0x1111111111111111111111111111111111111111'
@@ -58,6 +59,119 @@ describe('Model: SafeAccount', () => {
       safeAddress: SAFE,
       tracked: false,
     })
+  })
+
+  it('records an admin registration and lets it lift an admin removal', async () => {
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    expect(await Models.SafeAccount.untrack(NETWORK, SAFE)).to.be.true
+    expect(await Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(NETWORK, SAFE) }).lean()).to.include({
+      tracked: false,
+      blocked: true,
+    })
+
+    const account = await Models.SafeAccount.track(NETWORK, SAFE)
+
+    expect(account).to.include({ tracked: true, blocked: false, source: ISafeAccountSource.admin })
+  })
+
+  describe('claim', () => {
+    const now = new Date('2026-12-02T10:00:00Z')
+
+    it('registers an unknown Safe for a workspace', async () => {
+      expect(await Models.SafeAccount.claim(NETWORK, SAFE, now)).to.be.true
+
+      const account = await Models.SafeAccount.findTracked(NETWORK, SAFE)
+      expect(account).to.include({ safeAddress: SAFE, network: NETWORK, source: ISafeAccountSource.workspace })
+      expect(account?.lastSeenAt).to.deep.equal(now)
+    })
+
+    it('registers a Safe whose row exists untracked and keeps its sync progress', async () => {
+      await Models.SafeAccount.ensure(NETWORK, SAFE)
+      await Models.SafeAccount.updateOne(
+        { id: Models.SafeAccount.buildId(NETWORK, SAFE) },
+        { $set: { blockNumber: 7 } },
+      )
+
+      expect(await Models.SafeAccount.claim(NETWORK, SAFE, now)).to.be.true
+
+      expect(await Models.SafeAccount.findTracked(NETWORK, SAFE)).to.include({ blockNumber: 7 })
+      expect(await Models.SafeAccount.countDocuments()).to.equal(1)
+    })
+
+    it('refuses a tracked Safe without changing who registered it', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+
+      expect(await Models.SafeAccount.claim(NETWORK, SAFE, now)).to.be.false
+
+      expect(await Models.SafeAccount.findTracked(NETWORK, SAFE)).to.include({ source: ISafeAccountSource.admin })
+      expect(await Models.SafeAccount.countDocuments()).to.equal(1)
+    })
+
+    it('refuses a Safe an admin removed', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.untrack(NETWORK, SAFE)
+
+      expect(await Models.SafeAccount.claim(NETWORK, SAFE, now)).to.be.false
+
+      expect(await Models.SafeAccount.findTracked(NETWORK, SAFE)).to.be.null
+    })
+
+    it('grants one of several concurrent claims', async () => {
+      const claims = await Promise.all(Array.from({ length: 5 }, () => Models.SafeAccount.claim(NETWORK, SAFE, now)))
+
+      expect(claims.filter(Boolean)).to.have.length(1)
+      expect(await Models.SafeAccount.countDocuments()).to.equal(1)
+    })
+
+    it('rethrows a failure that is not a lost race', async () => {
+      const error = new Error('database down')
+      const stub = sinon.stub(Models.SafeAccount, 'findOneAndUpdate').throws(error)
+      try {
+        await expect(Models.SafeAccount.claim(NETWORK, SAFE, now)).to.be.rejectedWith(error)
+      } finally {
+        stub.restore()
+      }
+    })
+  })
+
+  it('releases a workspace claim but never an admin registration', async () => {
+    await Models.SafeAccount.claim(NETWORK, SAFE, new Date())
+    await Models.SafeAccount.track(NETWORK, OTHER_SAFE)
+
+    await Models.SafeAccount.release(NETWORK, SAFE)
+    await Models.SafeAccount.release(NETWORK, OTHER_SAFE)
+
+    expect(await Models.SafeAccount.findTracked(NETWORK, SAFE)).to.be.null
+    expect(await Models.SafeAccount.findTracked(NETWORK, OTHER_SAFE)).not.to.be.null
+  })
+
+  it('marks tracked Safes as seen at most once a day', async () => {
+    const id = Models.SafeAccount.buildId(NETWORK, SAFE)
+    const otherId = Models.SafeAccount.buildId(NETWORK, OTHER_SAFE)
+    const first = new Date('2026-12-01T00:00:00Z')
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    await Models.SafeAccount.ensure(NETWORK, OTHER_SAFE)
+
+    await Models.SafeAccount.touch([id, otherId], first)
+    await Models.SafeAccount.touch([id], new Date(first.getTime() + 60 * 60 * 1000))
+    expect((await Models.SafeAccount.findOne({ id }).lean())?.lastSeenAt).to.deep.equal(first)
+    expect((await Models.SafeAccount.findOne({ id: otherId }).lean())?.lastSeenAt).to.be.null
+
+    const nextDay = new Date(first.getTime() + 25 * 60 * 60 * 1000)
+    await Models.SafeAccount.touch([id], nextDay)
+    expect((await Models.SafeAccount.findOne({ id }).lean())?.lastSeenAt).to.deep.equal(nextDay)
+    expect(await Models.SafeAccount.touch([], nextDay)).to.be.undefined
+  })
+
+  it('moves the transfer sync stamp only forward', async () => {
+    const id = Models.SafeAccount.buildId(NETWORK, SAFE)
+    const later = new Date('2026-12-02T00:00:00Z')
+    await Models.SafeAccount.track(NETWORK, SAFE)
+
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, later)
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date('2026-12-01T00:00:00Z'))
+
+    expect((await Models.SafeAccount.findOne({ id }).lean())?.transfersSyncedAt).to.deep.equal(later)
   })
 
   it('lists only registered Safes on the requested network', async () => {

@@ -1267,6 +1267,56 @@ describe('AragonDao: registered Safe transfers', () => {
     expect(settings[2].events[0].topic).to.equal(id('SafeReceived(address,uint256)'))
   })
 
+  describe('transfer sync stamp', () => {
+    const syncedAt = async () =>
+      (await Models.SafeAccount.findOne({ id: `${network}-${safeAddress}` }).lean())?.transfersSyncedAt ?? null
+
+    it('stamps a Safe when every crawler reaches the head', async () => {
+      await register()
+      const before = Date.now()
+
+      await DaoTransactionsService.start(params)
+
+      expect((await syncedAt())?.getTime()).to.be.within(before, Date.now())
+    })
+
+    it('does not stamp a Safe when a crawler stopped on an error', async () => {
+      await register()
+      crawl.onSecondCall().callsFake(async function (this: BlockchainLogCrawler) {
+        this.crawlSetting.shutdown = true
+        return []
+      })
+
+      await DaoTransactionsService.start(params)
+
+      expect(await syncedAt()).to.be.null
+    })
+
+    it('does not stamp a Safe whose crawl was skipped', async () => {
+      await Models.SafeAccount.track(network, safeAddress)
+
+      await DaoTransactionsService.start(params)
+
+      expect(crawl.notCalled).to.be.true
+      expect(await syncedAt()).to.be.null
+    })
+
+    it('does not stamp the Safe row of an address that is also a DAO', async () => {
+      await register()
+      await Models.Dao.create({
+        address: safeAddress,
+        network,
+        blockNumber: 42,
+        transactionHash: '0xdao',
+        creatorAddress: sender,
+      })
+
+      await DaoTransactionsService.start(params)
+
+      expect(await syncedAt()).to.be.null
+    })
+  })
+
   it('crawls only token transfers for a zkSync Safe', async () => {
     await register(NetworksEnum.zksyncMainnet)
     await DaoTransactionsService.start({ ...params, network: NetworksEnum.zksyncMainnet })

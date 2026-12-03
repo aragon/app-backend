@@ -208,6 +208,12 @@ export const DaoTransactions = {
       // Process crawlers in parallel for better performance
       await Promise.all(crawlers.map(async (crawler: BlockchainLogCrawler) => crawler.crawl()))
 
+      // A crawler stopped by an unknown error still returns, so the Safe counts as synced only when
+      // none did. Stamped with the start: the crawl reached at least the head as of then.
+      if (!daoDb && crawlers.every(crawler => !crawler.crawlSetting.shutdown)) {
+        await Models.SafeAccount.markTransfersSynced(holder.network, holder.address, new Date(startTime))
+      }
+
       const duration = Date.now() - startTime
       logger.verbose('End DaoTransactions', llo({ daoId: holder.id, daoAddress, duration: `${duration}ms` }))
     } catch (error) {

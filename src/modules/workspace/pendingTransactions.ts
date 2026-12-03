@@ -18,8 +18,15 @@ import {
 import type { PipelineStage, QueryFilter } from 'mongoose'
 
 const WorkspacePendingTransactions = {
+  /**
+   * Coverage of the pending Safe transactions of each tracked Safe, with the index coverage for every
+   * other account. With `transfers`, a tracked Safe's list also holds its transfers, so it is complete
+   * only once those are indexed; without it - the to-do list, which holds pending rows only - the
+   * queue's freshness alone decides.
+   */
   async coverage(
     accounts: IWorkspaceAccountRef[],
+    { transfers = true }: { transfers?: boolean } = {},
   ): Promise<{ coverage: IWorkspaceCoverage[]; stale: IWorkspaceAccountRef[]; tracked: IWorkspaceAccountRef[] }> {
     const [rows, indexed, trackedFlags] = await Promise.all([
       Models.SafeAccount.find(WorkspaceAccountScope.filter(accounts, 'safeAddress'))
@@ -46,11 +53,12 @@ const WorkspacePendingTransactions = {
 
       const freshness = SafeTransactionsModule.freshnessOf(safes.get(WorkspaceAccountScope.key(account)) ?? null)
       if (freshness.stale) stale.push(account)
+      const transfersIndexed = !transfers || indexed[index].status === 'available'
       return {
         account,
         resource: 'transactions',
         source: 'safe',
-        status: freshness.partial ? 'partial' : 'available',
+        status: !transfersIndexed ? 'unverified' : freshness.partial ? 'partial' : 'available',
         ...(freshness.stale && { stale: true }),
       }
     })

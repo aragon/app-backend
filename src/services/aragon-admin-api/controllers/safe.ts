@@ -1,28 +1,17 @@
 import { Models } from '@dbModels'
 import { assertExposable } from '@errors'
-import RabbitMQHelper from '@helpers/rabbitMQ'
 import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
-import SafeReadRequestModule from '@modules/safe/safeReadRequest'
-import { EnumQueueName, ErrorKeyEnum, type IQueueSafeTrack, ISafeReadKind } from '@types'
+import SafeRegistrationModule from '@modules/safe/safeRegistration'
+import { ErrorKeyEnum, type IQueueSafeTrack } from '@types'
 
 const SafeAdminController = {
-  add: async ({ network, address }: IQueueSafeTrack): Promise<true> => {
-    // Throws for a non-Safe or a chain with no Safe service, before anything is written.
-    await SafeReadRequestModule.send({ sentAt: Date.now(), network, address, kind: ISafeReadKind.info })
-
-    await Models.SafeAccount.track(network, address)
-    await RabbitMQHelper.sendMessage(
-      EnumQueueName.safeTrack,
-      {
-        id: `safe-track-${network}-${address}`,
-        params: { network, address },
-      },
-      { throwOnError: true },
-    )
-
+  /** Registers the Safe, lifting an earlier removal, and queues its first sync. */
+  add: async (params: IQueueSafeTrack): Promise<true> => {
+    await SafeRegistrationModule.register(params)
     return true
   },
 
+  /** Unregisters a custom Safe. The removal sticks: a workspace cannot register it again until it is added here. */
   remove: async ({ network, address }: IQueueSafeTrack): Promise<true> => {
     assertExposable(
       !(await SafeBodyMembersModule.isTracked(address, network)),
