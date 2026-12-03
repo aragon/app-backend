@@ -76,8 +76,9 @@ const WorkspaceRouter = {
      * `unsupported` (not a Safe, a chain with no Safe service, or a Safe an admin removed) or
      * `unavailable` (the check or the queue failed - ask again on the next open).
      *
-     * Registration is not instant: assets and transactions coverage stays `unverified` until the
-     * first transfer crawl reaches the chain head.
+     * Registration is not instant: assets coverage stays `unverified` until the first transfer crawl
+     * reaches the chain head, and transactions coverage until the history backfill completes too. A
+     * DAO's Safe keeps its pending queue's status meanwhile, with `stale: true`.
      */
     router.post('/track', WorkspaceRouter.track)
     return router

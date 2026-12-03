@@ -28,6 +28,12 @@ export interface IWorkspaceCoverage {
   source: 'index' | 'safe'
   /** `partial` means the source holds more than the single page that was read. */
   status: 'available' | 'unverified' | 'partial' | 'unsupported' | 'unavailable'
+  /**
+   * The data may be behind; it is still usable and must be displayed. Set when a Safe's pending queue
+   * was served from the stale cache window (a refresh is queued), or - transactions only - for a DAO's
+   * Safe whose own transfers and history are not synced yet: registered, or never registered (deferred
+   * past the cap, or removed by an admin), in which case it stays set. Never a reason to re-poll.
+   */
   stale?: boolean
   error?: { code: string; retryAfter?: number }
 }

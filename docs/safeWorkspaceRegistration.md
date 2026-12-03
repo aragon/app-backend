@@ -55,6 +55,8 @@ once both stamps are set.
 A Safe some DAO uses as a stage body or as a process keeps the status it had: its `transactions`
 coverage comes from its pending queue, registered or not, synced or not. Until both stamps are set
 it also carries `stale: true` - the list is shown and may be behind - which queues no queue pull.
+That lasts as long as the Safe is not registered: deferred past the cap, or for good once an admin
+removed it. So `stale` is never a reason for the app to re-poll; it only says the list may be behind.
 Once synced it reads exactly like a standalone registered Safe. Nothing a DAO reads changes either -
 DAO assets, transactions and metrics are keyed by the DAO address, and its member count reads owners
 that registration does not touch.
