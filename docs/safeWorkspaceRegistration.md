@@ -25,80 +25,89 @@ One entry per distinct account, in request order:
 | `unsupported` | Not a Safe, a chain with no Safe transaction service, or a Safe an admin removed. May carry `error.code` | Nothing; asking again changes nothing |
 | `unavailable` | The Safe check or the job queue failed. May carry `error.code` and `retryAfter` | Ask again on the next open |
 
-The call is idempotent and cheap once every Safe is tracked (two indexed reads, and at most one write
-per Safe a day), so the app calls it
-on each open, fire-and-forget, and never blocks a page on it.
+The call is idempotent and cheap once every Safe is synced (two indexed reads, and at most one write
+per Safe a day), so the app calls it on each open, fire-and-forget, and never blocks a page on it.
 
-## Coverage after registration
+## First sync and coverage
 
-Registration is not instant: the first sync crawls the Safe's transfers from its creation block.
+Registration is not instant. The first sync has two parts, and each sets its own stamp:
 
-| Resource | Before the first transfer crawl reaches the head | After |
+- the **transfer crawl** from the Safe's creation block - `transfersSyncedAt`, set when every crawler
+  reaches the head without stopping on an error;
+- the **history backfill** of up to `SAFE_API_BACKFILL_HISTORY_PAGES` pages of executed Safe
+  transactions - `historyBackfilledAt`, set only when a full-depth read gets every page it asks for.
+  Native withdraws are built from this history, so it decides whether the transaction list is whole.
+
+`historyFetchedAt` is not used for this: every one-page poll moves it, so it cannot say a backfill ran.
+
+| Resource | Complete (`available`) once | Before that |
 | --- | --- | --- |
-| `assets` | `source: index`, `unverified` | `source: index`, `available` |
-| `transactions` | `source: safe`, `unverified` - a DAO's Safe: the pending queue's status with `stale: true`, see below | `source: safe`, the pending queue's `available` / `partial` (+ `stale`) |
-| `proposals` | `unverified` | `unverified` - a Safe has no indexed proposals |
-| `todo` | the pending queue's status | unchanged - the to-do list holds pending rows only |
+| `assets` | transfers are synced | `source: index`, `unverified` |
+| `transactions` | transfers are synced **and** the backfill completed; then the pending queue's `available` / `partial` (+ `stale`) | `source: safe`, `unverified` - a DAO's Safe: the queue's status with `stale: true`, see below |
+| `proposals` | never - a Safe has no indexed proposals | `unverified` |
+| `todo` | always the pending queue's status - the to-do list holds pending rows only | |
 
 `/v2/workspaces/query/accounts` reports `tracked: true` for a registered Safe and `indexed: true`
-once its transfers are synced.
+once both stamps are set.
 
 ## A DAO's Safe
 
 A Safe some DAO uses as a stage body or as a process keeps the status it had: its `transactions`
-coverage comes from its pending queue, registered or not, synced or not. Until its transfers are
-indexed it also carries `stale: true` - the list is shown and may be behind - which queues no queue
-pull. Once synced it reads exactly like a standalone registered Safe. Nothing
-a DAO reads changes either - DAO assets, transactions and metrics are keyed by the DAO address, and
-its member count reads owners that registration does not touch.
+coverage comes from its pending queue, registered or not, synced or not. Until both stamps are set
+it also carries `stale: true` - the list is shown and may be behind - which queues no queue pull.
+Once synced it reads exactly like a standalone registered Safe. Nothing a DAO reads changes either -
+DAO assets, transactions and metrics are keyed by the DAO address, and its member count reads owners
+that registration does not touch.
 
-Registration only adds what such a Safe never had, its own transfers and assets. Because its owners
-and its Safe history are already stored by the DAO association, registering it:
+Registration only adds what such a Safe never had, its own transfers and assets, and whatever
+history it lacks. Its owners are already stored by the DAO association, so registering it:
 
-- skips the onchain Safe check and the hourly cap - the set of DAO Safes is bounded by what DAOs
-  install, so it is no abuse vector, and a rollout cannot be held back by the cap,
-- runs its first sync in repair mode: no history backfill when history is stored, so no Safe API
-  budget - only the transfer crawl from its creation block.
+- skips the onchain Safe check - it is a known Safe,
+- runs its first sync in repair mode: the transfer crawl, plus the backfill only if no backfill ever
+  completed for it. A DAO process Safe never got one from its association, and a body Safe's may
+  have stopped early;
+- takes a slot of the hourly cap only when that backfill will run, since only the backfill spends
+  Safe API budget. Past the cap it is `deferred`, and its coverage stays the queue's status meanwhile.
 
 ## Guards
 
 - **Idempotent claim.** `SafeAccount.claim` flips `tracked` atomically; only the request that flips
   it queues the first sync, however many workspaces open at once.
-- **Onchain check first.** The Safe is read from chain through the gateway (cached, no Safe API
-  budget) before anything is written.
-- **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) new registrations per hour across
-  every caller. Zero turns workspace registration off. Admin registration, and registration of a
-  Safe a DAO uses, are not capped.
+- **Onchain check first.** A Safe no DAO uses is read from chain through the gateway (cached, no Safe
+  API budget) before anything is written.
+- **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) slots per hour across every caller,
+  one for each workspace registration or repair that will run a history backfill. Zero turns them
+  off. Admin registration is not capped.
 - **Admin removal sticks.** `DELETE /safes/:network/:address` sets `blocked`; only an admin add
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the
   cap slot refunded, so the next open tries again.
 
+A backfill costs two Safe API budget units for most Safes, up to `SAFE_API_BACKFILL_HISTORY_PAGES + 1`.
+The transfer crawl costs RPC only.
+
 ## Repair
 
 A first sync can also fail after it was queued, and nothing else retries it: the transfer job logs
-and swallows its errors, a crawler can stop partway, the creation block may not be found, and the
-`safe.track` job is dropped after its last retry. Each leaves the Safe tracked with no
-`transfersSyncedAt`, so its coverage stays `unverified`.
+and swallows its errors, a crawler can stop partway, the creation block may not be found, a backfill
+can stop past its first page when the budget runs out, and the `safe.track` job is dropped after its
+last retry. Each leaves a tracked Safe without one of its two stamps.
 
-So when an open finds a tracked Safe with no `transfersSyncedAt`, the backend queues `safe.track`
-again with `repair: true`. Repair mode:
+So when an open finds a tracked Safe missing either stamp, the backend queues `safe.track` again with
+`repair: true`. Repair mode:
 
 - seeds the owners if they are missing,
 - rebuilds native withdraws from the stored executions,
-- queues the history backfill **only if no history page was ever stored**, so it spends no Safe API
-  budget on a Safe whose backfill ran,
+- queues the history backfill **only if no backfill completed** - and then takes a slot of the cap
+  first; with none left the repair waits for a later open, its day not spent,
 - re-runs the transfer crawl, which resumes from its stored progress.
 
 The answer to the app is still `tracked`. A repair is claimed atomically by moving `lastSeenAt`, so
 it runs at most once a day per Safe and once across concurrent opens. A Safe a workspace just
 registered has `lastSeenAt` set to that moment, so its first sync gets a day before any repair.
 
-This also covers Safes registered before the sync stamp existed: they have no `lastSeenAt`, so the
-first open of a workspace holding one repairs it.
-
-Each registration of a Safe no DAO uses costs a full-depth history backfill - two Safe API budget units for most Safes, up
-to `SAFE_API_BACKFILL_HISTORY_PAGES + 1` - and a transfer crawl from the Safe's creation block.
+This also covers Safes registered before the stamps existed: they have no `lastSeenAt`, so the first
+open of a workspace holding one repairs it.
 
 ## Stored per Safe (`SafeAccount`)
 
@@ -109,6 +118,7 @@ to `SAFE_API_BACKFILL_HISTORY_PAGES + 1` - and a transfer crawl from the Safe's 
 | `blocked` | An admin removed it; a workspace cannot register it again |
 | `lastSeenAt` | When a workspace last asked for it, moved at most once a day |
 | `transfersSyncedAt` | When a transfer crawl last reached the head with no crawler stopped by an error |
+| `historyBackfilledAt` | When a full-depth history backfill last read every page it asked for |
 
 `source` and `lastSeenAt` are there for a later clean-up of workspace registrations nobody opens;
 nothing removes them yet.

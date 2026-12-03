@@ -64,6 +64,14 @@ export default class SafeAccount extends Model {
   @prop({ type: () => Date, default: null })
   public transfersSyncedAt!: Date | null
 
+  /**
+   * When a full-depth history backfill last read every page it asked for. Unlike `historyFetchedAt`,
+   * which any page-zero poll moves, this says the stored history - and the native withdraws built
+   * from it - reaches as deep as a backfill goes. Null before the first.
+   */
+  @prop({ type: () => Date, default: null })
+  public historyBackfilledAt!: Date | null
+
   /** Where the transfer crawl starts: the Safe's creation block. */
   @prop({ type: () => Number, default: null })
   public blockNumber!: number | null
@@ -164,15 +172,33 @@ export default class SafeAccount extends Model {
   }
 
   /**
-   * Mark a tracked Safe with no transfer sync stamp as seen, and true when that is due: its first sync
-   * did not finish, and this caller may queue a repair. At most once a day, and one caller of several.
+   * Mark a tracked Safe whose first sync did not finish - no transfer sync stamp, or no completed
+   * backfill - as seen, and true when that is due, so this caller may queue a repair. At most once a
+   * day, and one caller of several.
    */
   static async claimRepair(id: string, now: Date): Promise<boolean> {
     const result = await this.updateOne(
-      { id, tracked: true, transfersSyncedAt: null, ...this._seenDue(now) },
+      {
+        id,
+        tracked: true,
+        $and: [{ $or: [{ transfersSyncedAt: null }, { historyBackfilledAt: null }] }, this._seenDue(now)],
+      },
       { $set: { lastSeenAt: now } },
     )
     return result.modifiedCount > 0
+  }
+
+  /** Synced: transfers crawled to the head and history backfilled to its full depth. */
+  static isSynced(row: Pick<SafeAccount, 'transfersSyncedAt' | 'historyBackfilledAt'>): boolean {
+    return row.transfersSyncedAt != null && row.historyBackfilledAt != null
+  }
+
+  /** A full-depth backfill read every page it asked for. Only moves forward. */
+  static async markHistoryBackfilled(id: string, at: Date) {
+    return await this.updateOne(
+      { id, $or: [{ historyBackfilledAt: null }, { historyBackfilledAt: { $lt: at } }] },
+      { $set: { historyBackfilledAt: at } },
+    )
   }
 
   /** A transfer crawl reached the chain head cleanly. Only moves forward. */

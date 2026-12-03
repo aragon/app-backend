@@ -125,6 +125,12 @@ const createApp = () => {
   return app
 }
 
+/** Both sync stamps: transfers crawled to the head and history backfilled, as a complete first sync leaves them. */
+const markSynced = async (network: NetworksEnum, address: string) => {
+  await Models.SafeAccount.markTransfersSynced(network, address as `0x${string}`, new Date())
+  await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(network, address), new Date())
+}
+
 describe('Module: Workspace', () => {
   let sandbox: sinon.SinonSandbox
   beforeEach(() => {
@@ -558,7 +564,7 @@ describe('Module: Workspace', () => {
     // Its transfers are not indexed until the first transfer crawl reaches the head.
     expect(result.coverage[0]).to.include({ source: 'safe', status: 'unverified' })
 
-    await Models.SafeAccount.markTransfersSynced(SCOPE[0].network, SCOPE[0].address, new Date())
+    await markSynced(SCOPE[0].network, SCOPE[0].address)
     const synced = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
     expect(synced.coverage[0]).to.include({ source: 'safe', status: 'available' })
   })
@@ -603,7 +609,7 @@ describe('Module: Workspace', () => {
     })
     expect(send.called).to.be.false
 
-    await Models.SafeAccount.markTransfersSynced(SCOPE[0].network, SCOPE[0].address, new Date())
+    await markSynced(SCOPE[0].network, SCOPE[0].address)
     expect(await read()).to.deep.equal({
       account: SCOPE[0],
       resource: 'transactions',
@@ -643,6 +649,7 @@ describe('Module: Workspace', () => {
       queueFetchedAt: new Date(),
       queueComplete: false,
       transfersSyncedAt: new Date(),
+      historyBackfilledAt: new Date(),
     })
     const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
 
@@ -677,6 +684,7 @@ describe('Module: Workspace', () => {
         queueFetchedAt: new Date(),
         queueComplete: true,
         transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(SCOPE[1].network, SCOPE[1].address),
@@ -686,6 +694,7 @@ describe('Module: Workspace', () => {
         queueFetchedAt: new Date(),
         queueComplete: false,
         transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(C.network, C.address),
@@ -695,6 +704,7 @@ describe('Module: Workspace', () => {
         queueFetchedAt: new Date(Date.now() - config.SAFE_API.QUEUE_STALE_WINDOW - 1000),
         queueComplete: true,
         transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(D.network, D.address),
@@ -702,6 +712,7 @@ describe('Module: Workspace', () => {
         network: D.network,
         safeAddress: D.address,
         transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(E.network, E.address),
@@ -770,6 +781,7 @@ describe('Module: Workspace', () => {
       network: SCOPE[0].network,
       safeAddress: SCOPE[0].address,
       transfersSyncedAt: new Date(),
+      historyBackfilledAt: new Date(),
     })
     sandbox.stub(RabbitMQHelper, 'sendMessage').rejects(new Error('queue unavailable'))
     const warn = sandbox.stub(logger, 'warn')
@@ -878,7 +890,7 @@ describe('Module: Workspace', () => {
     expect(filtered.partial).to.equal(false)
   })
 
-  it('reports a registered Safe complete for assets and transactions once its transfers are synced', async () => {
+  it('reports a registered Safe complete for assets once its transfers are synced, and for transactions once its history is backfilled too', async () => {
     const safe = SCOPE[1]
     sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
     const read = async () => ({
@@ -902,7 +914,13 @@ describe('Module: Workspace', () => {
     expect(before.transactions).to.include({ source: 'safe', status: 'unverified' })
     expect(before.proposals).to.include({ source: 'index', status: 'unverified' })
 
+    // Transfers crawled, history read only by a one-page poll: older native withdraws may be missing.
     await Models.SafeAccount.markTransfersSynced(safe.network, safe.address, new Date())
+    const transfersOnly = await read()
+    expect(transfersOnly.assets).to.include({ source: 'index', status: 'available' })
+    expect(transfersOnly.transactions).to.include({ source: 'safe', status: 'unverified' })
+
+    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(safe.network, safe.address), new Date())
     const after = await read()
     expect(after.assets).to.include({ source: 'index', status: 'available' })
     expect(after.transactions).to.include({ source: 'safe', status: 'available' })
@@ -923,7 +941,7 @@ describe('Module: Workspace', () => {
     expect(pending.data[0]).to.include({ type: 'safe', tracked: true, indexed: false })
     expect(pending.data[1]).to.include({ type: 'safe', tracked: false, indexed: false })
 
-    await Models.SafeAccount.markTransfersSynced(SCOPE[1].network, SCOPE[1].address, new Date())
+    await markSynced(SCOPE[1].network, SCOPE[1].address)
     const synced = await WorkspaceController.getAccounts({ accounts: [SCOPE[1], other] })
     expect(synced.data[0]).to.include({ tracked: true, indexed: true })
   })
@@ -943,7 +961,7 @@ describe('Module: Workspace', () => {
       const tracked = { network: ETH, address: TOKEN }
       await Models.Dao.create({ ...DaoList[0], id: undefined, network: ETH, address: A, creatorAddress: B })
       await Models.SafeAccount.track(tracked.network, tracked.address)
-      await Models.SafeAccount.markTransfersSynced(tracked.network, tracked.address, new Date())
+      await markSynced(tracked.network, tracked.address)
       const client = supertest(createApp().callback())
 
       const response = await client

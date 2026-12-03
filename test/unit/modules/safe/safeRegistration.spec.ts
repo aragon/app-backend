@@ -38,6 +38,11 @@ describe('Module: SafeRegistration', () => {
     (await Models.SafeCache.findOne({ id: Models.SafeCache.registrationBudgetId(NOW) }).lean())?.count ?? 0
   const row = (address: HexAddress = SAFE) =>
     Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(NETWORK, address) }).lean()
+  /** Both sync stamps, as a complete first sync leaves them. */
+  const markSynced = async () => {
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+  }
 
   beforeEach(() => {
     sandbox = sinon.createSandbox()
@@ -90,7 +95,7 @@ describe('Module: SafeRegistration', () => {
       creatorAddress: DAO,
     })
     await Models.SafeAccount.track(NETWORK, SAFE)
-    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+    await markSynced()
     await Models.SafeAccount.track(NETWORK, OTHER_SAFE)
     await Models.SafeAccount.untrack(NETWORK, OTHER_SAFE)
 
@@ -127,7 +132,14 @@ describe('Module: SafeRegistration', () => {
       })
     })
 
-    it('registers without the Safe check or the hourly cap, and syncs only what it lacks', async () => {
+    // The DAO association stored its history with a completed full-depth backfill.
+    const backfilled = async () => {
+      await Models.SafeAccount.ensure(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+    }
+
+    it('registers a backfilled one without the Safe check or the hourly cap, syncing only its transfers', async () => {
+      await backfilled()
       config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
 
       const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
@@ -141,14 +153,31 @@ describe('Module: SafeRegistration', () => {
       expect(await capUsed()).to.equal(0)
     })
 
-    it('hands the Safe back when its sync cannot be queued, without touching the cap', async () => {
+    it('takes a slot of the cap for one whose backfill never completed, since its sync will spend Safe API budget', async () => {
+      const [first] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(first.status).to.equal(ISafeRegistrationStatus.registered)
+      expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+      expect(await capUsed()).to.equal(1)
+    })
+
+    it('defers one whose backfill never completed once the cap is reached', async () => {
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.deferred)
+      expect(await row()).to.be.null
+      expect(send.notCalled).to.be.true
+    })
+
+    it('hands the Safe back when its sync cannot be queued, giving back any slot', async () => {
       queueError = new Error('broker down')
 
       const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
 
       expect(result.status).to.equal(ISafeRegistrationStatus.unavailable)
       expect(await row()).to.include({ tracked: false })
-      expect(await Models.SafeCache.countDocuments()).to.equal(0)
+      expect(await capUsed()).to.equal(0)
     })
 
     it('still answers a Safe of an uninstalled process through the Safe check and the cap', async () => {
@@ -180,11 +209,47 @@ describe('Module: SafeRegistration', () => {
         ],
       ])
       expect(sent(EnumQueueName.safeRead)).to.have.length(0)
-      expect(await capUsed()).to.equal(0)
+      // No backfill ever completed, so the repair will run one and takes a slot of the cap.
+      expect(await capUsed()).to.equal(1)
 
       later(25)
       await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
       expect(repairs()).to.have.length(2)
+    })
+
+    it('repairs only the transfers of a Safe whose backfill completed, without a slot of the cap', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(repairs()).to.have.length(1)
+      expect(await capUsed()).to.equal(0)
+    })
+
+    it('repairs a Safe whose transfers synced but whose backfill never completed', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(repairs()).to.have.length(1)
+      expect(await capUsed()).to.equal(1)
+    })
+
+    it('holds a repair that needs a backfill while the cap is reached, and runs it on a later open the same day', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(0)
+      expect((await row())?.lastSeenAt).to.be.null
+
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 1
+      later(1)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(1)
     })
 
     it('gives a Safe it just registered a day to finish its first sync', async () => {
@@ -201,7 +266,7 @@ describe('Module: SafeRegistration', () => {
 
     it('leaves a synced Safe alone', async () => {
       await Models.SafeAccount.track(NETWORK, SAFE)
-      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+      await markSynced()
 
       await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
 
@@ -354,7 +419,7 @@ describe('Module: SafeRegistration', () => {
 
   it('answers even when marking tracked Safes as seen fails', async () => {
     await Models.SafeAccount.track(NETWORK, SAFE)
-    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+    await markSynced()
     const touch = sandbox.stub(Models.SafeAccount, 'touch').rejects(new Error('database down'))
 
     const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])

@@ -250,8 +250,8 @@ export interface IQueueSafeTrack {
   /** Checksummed. */
   address: HexAddress
   /**
-   * Re-run the first sync of a Safe that never finished it. Skips the history backfill when a history
-   * page is already stored, so a repair costs no Safe API budget for a Safe whose backfill ran.
+   * Re-run the first sync of a Safe that never finished it. Skips the history backfill when one
+   * already completed, so a repair costs no Safe API budget for a Safe whose backfill ran.
    */
   repair?: boolean
 }

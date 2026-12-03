@@ -8,9 +8,10 @@
  * is capped per hour across every caller so it cannot drain the shared Safe API budget.
  *
  * The workspace path also repairs. A first sync can fail after it was queued - the job is dropped
- * after its retries, a crawler stops on an error, the creation block cannot be found - and nothing
- * else retries it. So an open that finds a tracked Safe with no transfer sync stamp queues the first
- * sync again in repair mode, at most once a day per Safe.
+ * after its retries, a crawler stops on an error, the creation block cannot be found, a backfill
+ * stops past its first page - and nothing else retries it. So an open that finds a tracked Safe with
+ * no transfer sync stamp or no completed backfill queues the first sync again in repair mode, at most
+ * once a day per Safe.
  */
 
 import config from '@config'
@@ -38,6 +39,8 @@ const HOUR_MS = 60 * 60 * 1000
 const CHECK_CONCURRENCY = 4
 
 type SafeRef = { network: NetworksEnum; address: HexAddress }
+/** A tracked Safe whose first sync did not finish; `backfill` when no history backfill completed. */
+type RepairCandidate = { account: SafeRef; backfill: boolean; lastSeenAt: Date | null }
 
 const SafeRegistrationModule = {
   /**
@@ -68,13 +71,16 @@ const SafeRegistrationModule = {
       )
         .lean()
         .then(found => new Set(found.map(dao => Models.SafeAccount.buildId(dao.network, dao.address)))),
-      Models.SafeAccount.find({ id: { $in: ids } }, { id: 1, tracked: 1, blocked: 1, transfersSyncedAt: 1 })
+      Models.SafeAccount.find(
+        { id: { $in: ids } },
+        { id: 1, tracked: 1, blocked: 1, transfersSyncedAt: 1, historyBackfilledAt: 1, lastSeenAt: 1 },
+      )
         .lean()
         .then(found => new Map(found.map(row => [row.id, row]))),
     ])
 
     const tracked: string[] = []
-    const unsynced: SafeRef[] = []
+    const unsynced: RepairCandidate[] = []
     const results = await mapLimit<SafeRef, ISafeRegistrationResult>(
       accounts,
       CHECK_CONCURRENCY,
@@ -83,8 +89,8 @@ const SafeRegistrationModule = {
         const row = rows.get(id)
         if (daos.has(id)) return { ...account, status: ISafeRegistrationStatus.dao }
         if (row?.tracked) {
-          if (row.transfersSyncedAt) tracked.push(id)
-          else unsynced.push(account)
+          if (Models.SafeAccount.isSynced(row)) tracked.push(id)
+          else unsynced.push({ account, backfill: !row.historyBackfilledAt, lastSeenAt: row.lastSeenAt })
           return { ...account, status: ISafeRegistrationStatus.tracked }
         }
         if (row?.blocked) return { ...account, status: ISafeRegistrationStatus.unsupported }
@@ -97,7 +103,7 @@ const SafeRegistrationModule = {
         }
 
         try {
-          return await SafeRegistrationModule._claim(account, now)
+          return await SafeRegistrationModule._claim(account, now, !row?.historyBackfilledAt)
         } catch (error) {
           logger.warn('Unable to register a Safe for a workspace', llo({ ...account, error }))
           return { ...account, status: ISafeRegistrationStatus.unavailable }
@@ -116,35 +122,57 @@ const SafeRegistrationModule = {
   },
 
   /**
-   * Queue the first sync again for tracked Safes whose transfers never reached the head. The claim
-   * marks each as seen, so it runs at most once a day per Safe and once across concurrent opens. A
-   * repair that cannot be queued waits for the next day's open.
+   * Queue the first sync again for tracked Safes whose transfers never reached the head or whose
+   * backfill never completed. The claim marks each as seen, so it runs at most once a day per Safe and
+   * once across concurrent opens. A repair that will backfill spends Safe API budget, so it takes a
+   * slot of the hourly cap first; with none left it waits for a later open, its day not spent.
    */
-  async _repair(accounts: SafeRef[], now: number): Promise<void> {
-    for (const account of accounts) {
+  async _repair(candidates: RepairCandidate[], now: number): Promise<void> {
+    for (const { account, backfill, lastSeenAt } of candidates) {
+      if (lastSeenAt && now - lastSeenAt.getTime() < Models.SafeAccount.SEEN_INTERVAL_MS) continue
+      let slot: string | null = null
       try {
+        if (backfill) {
+          slot = await SafeRegistrationModule._takeSlot(now)
+          if (!slot) continue
+        }
         const id = Models.SafeAccount.buildId(account.network, account.address)
-        if (!(await Models.SafeAccount.claimRepair(id, new Date(now)))) continue
+        if (!(await Models.SafeAccount.claimRepair(id, new Date(now)))) {
+          await SafeRegistrationModule._refund(slot)
+          continue
+        }
         await SafeRegistrationModule._queueStart(account, true)
-        logger.info('Repair of an unsynced Safe queued by a workspace', llo(account))
+        logger.info('Repair of an unsynced Safe queued by a workspace', llo({ ...account, backfill }))
       } catch (error) {
         logger.warn('Unable to queue the repair of an unsynced Safe', llo({ ...account, error }))
+        await SafeRegistrationModule._refund(slot).catch(() => undefined)
       }
     }
+  },
+
+  /** One slot of the hourly cap, for a sync that will spend Safe API budget. Null once the cap is reached. */
+  async _takeSlot(now: number): Promise<string | null> {
+    const budgetId = Models.SafeCache.registrationBudgetId(now)
+    const granted = await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR, now)
+    return granted ? budgetId : null
+  },
+
+  async _refund(slot: string | null): Promise<void> {
+    if (slot) await Models.SafeCache.refundBudget(slot)
   },
 
   /**
    * Check, take a slot of the hourly cap, claim, queue - each step undone if a later one fails.
    *
-   * A Safe some DAO uses as a body or process skips the check and the cap: it is a known Safe, the set
-   * of them is bounded by what DAOs install, and its owners and history are already stored. Its first
-   * sync runs in repair mode, so only the transfer crawl it never had runs - no Safe API budget.
+   * A Safe some DAO uses as a body or process skips the check: it is a known Safe, and its owners are
+   * already stored. Its first sync runs in repair mode, so it backfills only if no backfill completed;
+   * only then, when it will spend Safe API budget, does it take a slot of the cap. Otherwise only the
+   * transfer crawl it never had runs.
    */
-  async _claim(account: SafeRef, now: number): Promise<ISafeRegistrationResult> {
+  async _claim(account: SafeRef, now: number, backfill: boolean): Promise<ISafeRegistrationResult> {
     const { network, address } = account
     const daoSafe = await SafeBodyMembersModule.isTracked(address, network)
 
-    let budgetId: string | null = null
     if (!daoSafe) {
       try {
         await SafeRegistrationModule._checkSafe(account, now)
@@ -159,9 +187,12 @@ const SafeRegistrationModule = {
           ...(safeError.retryAfter != null && { retryAfter: safeError.retryAfter }),
         }
       }
+    }
 
-      budgetId = Models.SafeCache.registrationBudgetId(now)
-      if (!(await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR, now))) {
+    let slot: string | null = null
+    if (!daoSafe || backfill) {
+      slot = await SafeRegistrationModule._takeSlot(now)
+      if (!slot) {
         logger.warn('Workspace Safe registration cap reached for this hour', llo({ network, address }))
         return {
           ...account,
@@ -170,9 +201,7 @@ const SafeRegistrationModule = {
         }
       }
     }
-    const refund = async () => {
-      if (budgetId) await Models.SafeCache.refundBudget(budgetId)
-    }
+    const refund = () => SafeRegistrationModule._refund(slot)
 
     if (!(await Models.SafeAccount.claim(network, address, new Date(now)))) {
       // Another request registered it first, or an admin removed it meanwhile. No sync of ours runs.

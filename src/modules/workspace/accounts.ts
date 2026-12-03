@@ -16,19 +16,22 @@ const WorkspaceAccounts = {
   },
 
   /**
-   * Registered Safes, keyed like `WorkspaceAccountScope.key`. `synced` once a transfer crawl has
-   * reached the chain head: from then on its transfers and assets are as complete as a DAO's.
+   * Registered Safes, keyed like `WorkspaceAccountScope.key`. `transfers` once a transfer crawl has
+   * reached the chain head, which makes its assets complete. `synced` once its history backfill has
+   * completed too, which makes its transactions complete: native withdraws are built from history.
    */
-  async findRegisteredSafes(accounts: IWorkspaceAccountRef[]): Promise<Map<string, { synced: boolean }>> {
+  async findRegisteredSafes(
+    accounts: IWorkspaceAccountRef[],
+  ): Promise<Map<string, { transfers: boolean; synced: boolean }>> {
     if (accounts.length === 0) return new Map()
     const rows = await Models.SafeAccount.find(
       { ...WorkspaceAccountScope.filter(accounts, 'safeAddress'), tracked: true },
-      { network: 1, safeAddress: 1, transfersSyncedAt: 1 },
+      { network: 1, safeAddress: 1, transfersSyncedAt: 1, historyBackfilledAt: 1 },
     ).lean()
     return new Map(
       rows.map(row => [
         WorkspaceAccountScope.key({ network: row.network, address: row.safeAddress }),
-        { synced: row.transfersSyncedAt != null },
+        { transfers: row.transfersSyncedAt != null, synced: Models.SafeAccount.isSynced(row) },
       ]),
     )
   },
@@ -38,18 +41,20 @@ const WorkspaceAccounts = {
       WorkspaceAccounts.findDaos(accounts),
       // A Safe has no indexed proposals, so only its transfers and assets can be complete.
       resource === 'proposals'
-        ? new Map<string, { synced: boolean }>()
+        ? new Map<string, { transfers: boolean; synced: boolean }>()
         : WorkspaceAccounts.findRegisteredSafes(accounts),
     ])
     return accounts.map(account => {
       const key = WorkspaceAccountScope.key(account)
+      const safe = safes.get(key)
+      const complete = resource === 'assets' ? safe?.transfers : safe?.synced
       return {
         account,
         resource,
         source: 'index',
         // A DAO record establishes indexing support, not that its index is caught up to chain head.
         // Other addresses can have stored rows, but we cannot assert complete collection coverage.
-        status: daos.has(key) || safes.get(key)?.synced ? 'available' : 'unverified',
+        status: daos.has(key) || complete ? 'available' : 'unverified',
       }
     })
   },

@@ -29,7 +29,8 @@ const SafeTrackingModule = {
     await SafeBodyMembersModule.seedSafe(network, address)
     // A Safe that was a DAO body before it was registered already has its executions stored.
     await SafeNativeTransfersModule.sync(network, address)
-    if (!repair || !row.historyFetchedAt) await SafeDaoAssociationsModule.queueBackfill(network, address, true)
+    // Not `historyFetchedAt`: any one-page poll moves it, so it does not prove the backfill ran.
+    if (!repair || !row.historyBackfilledAt) await SafeDaoAssociationsModule.queueBackfill(network, address, true)
     await SafeTrackingModule.queueTransfers(network, address, true)
   },
 
