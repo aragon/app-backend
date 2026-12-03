@@ -141,8 +141,14 @@ class BlockchainLogCrawler {
       }
 
       let currentBlock = await Web3Helper.getBlockNumber(this.crawlSetting.filter.fromBlock, this.crawlParams.network)
-      let latestBlock = await Web3Helper.getBlockNumber(this.crawlSetting.filter.toBlock, this.crawlParams.network)
-      latestBlock = this.getOffsetToBlockNumber(latestBlock)
+      const head = await Web3Helper.getBlockNumber(this.crawlSetting.filter.toBlock, this.crawlParams.network)
+      // `getBlockNumber` answers -1 once its retries fail. The loop below would then read no range and the
+      // run would end as if caught up, so it stops instead, as on a range it could not read.
+      if (!(currentBlock >= 0 && head >= 0)) {
+        this.stopOnUnreadableBounds(currentBlock, head)
+        return []
+      }
+      const latestBlock = this.getOffsetToBlockNumber(head)
 
       const rawLogs: IFormattedLog[] = []
       let allLogs: Log[] = []
@@ -388,6 +394,15 @@ class BlockchainLogCrawler {
         toBlock,
         error: error instanceof Error ? error.message : error,
       }),
+    )
+  }
+
+  /** End this run when its start or end block could not be read: no range can be crawled. */
+  stopOnUnreadableBounds(fromBlock: number, toBlock: number) {
+    this.crawlSetting.shutdown = true
+    logger.warn(
+      'Crawler stopped on a block range it could not resolve, the next run resumes from the last saved block',
+      llo({ ...this.parseCrawlerInfoLog(), fromBlock, toBlock }),
     )
   }
 

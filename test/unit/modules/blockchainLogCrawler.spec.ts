@@ -296,6 +296,42 @@ describe('Module: blockchainLogCrawler', () => {
       expect(getBlockNumberStub.calledTwice).to.be.true
     })
 
+    it('stops, reading no range, when the chain head cannot be read', async () => {
+      const crawler = new BlockchainLogCrawler(crawlerConfig)
+
+      sandbox.stub(crawler, 'getServiceStartBlock').resolves({ block: 100, isExisting: true })
+      // `getBlockNumber` answers -1 once its retries fail.
+      sandbox.stub(Web3Helper, 'getBlockNumber').onFirstCall().resolves(100).onSecondCall().resolves(-1)
+      const getLogs = sandbox.stub(crawler, 'getLogsByStrategy')
+
+      const result = await crawler.crawl()
+
+      expect(result).to.deep.equal([])
+      expect(getLogs.called).to.be.false
+      // A caller that reads `shutdown`, such as a Safe's transfer sync, then knows the run fell short.
+      expect(crawler['crawlSetting'].shutdown).to.be.true
+      expect(crawler['crawlSetting'].crawling).to.be.false
+      const stopLog = logWarn
+        .getCalls()
+        .find(call => String(call.args[0]).startsWith('Crawler stopped on a block range it could not resolve'))
+      expect(stopLog, 'the stop was not logged').to.exist
+      expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: -1 })
+    })
+
+    it('does not stop when a readable head is behind the saved block', async () => {
+      const crawler = new BlockchainLogCrawler(crawlerConfig)
+
+      sandbox.stub(crawler, 'getServiceStartBlock').resolves({ block: 100, isExisting: true })
+      sandbox.stub(Web3Helper, 'getBlockNumber').onFirstCall().resolves(100).onSecondCall().resolves(90)
+      sandbox.stub(crawler, 'getOffsetToBlockNumber').callsFake((block: number) => block)
+      const getLogs = sandbox.stub(crawler, 'getLogsByStrategy')
+
+      await crawler.crawl()
+
+      expect(getLogs.called).to.be.false
+      expect(crawler['crawlSetting'].shutdown).to.be.false
+    })
+
     it('should not skip when currentBlock equals latestBlock on initial sync', async () => {
       const crawler = new BlockchainLogCrawler(crawlerConfig)
 
