@@ -65,10 +65,12 @@ and a slot of the hourly cap. Being a DAO's Safe is decided from `Plugin` and `S
 can create by installing a DAO, so it vouches for nothing. Past the cap it is `deferred`, and its
 coverage stays the queue's status meanwhile.
 
-Every workspace registration queues its first sync in repair mode, which backfills only when no
-backfill completed. A Safe whose history its DAO association already backfilled therefore only
-crawls its transfers, with no Safe API budget spent again. A DAO process Safe never got a backfill
-from its association, and a body Safe's may have stopped early; both get one.
+Every workspace registration queues its first sync in repair mode, which skips the backfill only
+when `historyBackfilledAt` records a completed one. A Safe whose DAO association completed a
+backfill after this stamp shipped therefore only crawls its transfers, with no Safe API budget spent
+again. A backfill from before the stamp is not recorded, so such a Safe backfills once more - see
+Rollout. A DAO process Safe never got a backfill from its association, and a body Safe's may have
+stopped early; both get one.
 
 ## Guards
 
@@ -109,6 +111,26 @@ registered has `lastSeenAt` set to that moment, so its first sync gets a day bef
 
 This also covers Safes registered before the stamps existed: they have no `lastSeenAt`, so the first
 open of a workspace holding one repairs it.
+
+## Rollout
+
+`transfersSyncedAt` and `historyBackfilledAt` are new, so every existing row has neither - including
+Safes whose backfill finished before this shipped. Nothing sets them from old data on purpose: the
+only old signal, `historyFetchedAt`, cannot tell a completed backfill from a poll, and trusting it
+would mark some incomplete histories complete for good.
+
+So each existing tracked Safe and each DAO's Safe re-syncs once, the first time a workspace holding
+it is opened:
+
+- the transfer crawl resumes from its stored progress, so it is short;
+- the backfill runs again, about two Safe API budget units for most Safes, and takes a slot of the
+  hourly cap. Every write it makes is keyed, so a second backfill duplicates nothing;
+- an admin-added Safe shows `transactions` as `unverified` until both parts complete, usually within
+  minutes of that first open. A DAO's Safe shows the queue's status with `stale: true` meanwhile.
+
+With few tracked Safes this costs a handful of budget units in total. If their number grows by much
+before release, gate backfills on the global Safe budget's remaining headroom so a burst of
+re-syncs cannot crowd out users' Safe reads.
 
 ## Stored per Safe (`SafeAccount`)
 

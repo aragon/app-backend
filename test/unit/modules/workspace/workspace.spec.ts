@@ -892,7 +892,7 @@ describe('Module: Workspace', () => {
 
   it('reports a registered Safe complete for assets once its transfers are synced, and for transactions once its history is backfilled too', async () => {
     const safe = SCOPE[1]
-    sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
     const read = async () => ({
       assets: (await WorkspaceController.getAssets(await request('assets', { accounts: [safe] }))).coverage[0],
       transactions: (await WorkspaceController.getTransactions(await request('transactions', { accounts: [safe] })))
@@ -914,16 +914,28 @@ describe('Module: Workspace', () => {
     expect(before.transactions).to.include({ source: 'safe', status: 'unverified' })
     expect(before.proposals).to.include({ source: 'index', status: 'unverified' })
 
-    // Transfers crawled, history read only by a one-page poll: older native withdraws may be missing.
+    // Transfers crawled, backfill not completed: older native withdraws may be missing. The queue
+    // itself is fresh, so no queue pull is queued either.
     await Models.SafeAccount.markTransfersSynced(safe.network, safe.address, new Date())
     const transfersOnly = await read()
     expect(transfersOnly.assets).to.include({ source: 'index', status: 'available' })
-    expect(transfersOnly.transactions).to.include({ source: 'safe', status: 'unverified' })
+    expect(transfersOnly.transactions).to.deep.equal({
+      account: safe,
+      resource: 'transactions',
+      source: 'safe',
+      status: 'unverified',
+    })
+    expect(send.called).to.be.false
 
     await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(safe.network, safe.address), new Date())
     const after = await read()
     expect(after.assets).to.include({ source: 'index', status: 'available' })
-    expect(after.transactions).to.include({ source: 'safe', status: 'available' })
+    expect(after.transactions).to.deep.equal({
+      account: safe,
+      resource: 'transactions',
+      source: 'safe',
+      status: 'available',
+    })
     // A Safe has no indexed proposals, so it never claims a complete proposal list.
     expect(after.proposals).to.include({ source: 'index', status: 'unverified' })
 

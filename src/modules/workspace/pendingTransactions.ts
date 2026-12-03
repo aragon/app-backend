@@ -22,13 +22,12 @@ const WorkspacePendingTransactions = {
    * Coverage of the pending Safe transactions of each tracked Safe, with the index coverage for every
    * other account. A Safe is tracked when a DAO uses it as a body or process, or when it is registered.
    *
-   * With `transfers`, a Safe tracked only by registration is complete once its transfers are indexed
-   * too, since the list holds them. A DAO's Safe keeps the queue's status, as it always has: its
-   * pending rows are what the list has always covered for it, and its transfer sync, which starts when
-   * a workspace registers it, must not take that away while it runs. Until that sync reaches the head
-   * it is marked `stale` instead - shown, possibly behind - without queueing a queue pull for it.
-   * Without `transfers` - the to-do list, which holds pending rows only - the queue's freshness alone
-   * decides for every Safe.
+   * With `transfers`, the list also holds a registered Safe's transfers and native withdraws, so it is
+   * complete only once its first sync is - transfers crawled to the head and history backfilled, as the
+   * index coverage reports it. Until then a registered Safe is `unverified`. A DAO's Safe keeps the
+   * queue's status, as it always has - its pending rows are what the list has always covered for it -
+   * marked `stale` until its sync is done; that `stale` queues no queue pull. Without `transfers` - the
+   * to-do list, which holds pending rows only - the queue's freshness alone decides for every Safe.
    */
   async coverage(
     accounts: IWorkspaceAccountRef[],
@@ -59,13 +58,13 @@ const WorkspacePendingTransactions = {
 
       const freshness = SafeTransactionsModule.freshnessOf(safe ?? null)
       if (freshness.stale) stale.push(account)
-      const transfersSynced = !transfers || indexed[index].status === 'available'
+      const synced = !transfers || indexed[index].status === 'available'
       return {
         account,
         resource: 'transactions',
         source: 'safe',
-        status: !transfersSynced && !daoSafe ? 'unverified' : freshness.partial ? 'partial' : 'available',
-        ...((freshness.stale || (daoSafe && !transfersSynced)) && { stale: true }),
+        status: !synced && !daoSafe ? 'unverified' : freshness.partial ? 'partial' : 'available',
+        ...((freshness.stale || (daoSafe && !synced)) && { stale: true }),
       }
     })
     return { coverage, stale, tracked }
