@@ -188,6 +188,14 @@ export default class SafeAccount extends Model {
     return result.modifiedCount > 0
   }
 
+  /**
+   * Undo a repair claim whose job could not be queued, so the next open may repair again: puts back the
+   * `lastSeenAt` the claim replaced. Only while the claim's own stamp is still there, so a later write wins.
+   */
+  static async releaseRepair(id: string, claimedAt: Date, previous: Date | null) {
+    return await this.updateOne({ id, lastSeenAt: claimedAt }, { $set: { lastSeenAt: previous } })
+  }
+
   /** Synced: transfers crawled to the head and history backfilled to its full depth. */
   static isSynced(row: Pick<SafeAccount, 'transfersSyncedAt' | 'historyBackfilledAt'>): boolean {
     return row.transfersSyncedAt != null && row.historyBackfilledAt != null

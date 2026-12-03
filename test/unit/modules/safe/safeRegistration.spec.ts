@@ -267,6 +267,37 @@ describe('Module: SafeRegistration', () => {
       expect((logger.warn as sinon.SinonStub).calledWithMatch('Unable to queue the repair of an unsynced Safe')).to.be
         .true
     })
+
+    it('releases the claim and the slot when the repair cannot be queued, so the next open retries', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      queueError = new Error('broker down')
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect((await row())?.lastSeenAt).to.be.null
+      expect(await capUsed()).to.equal(0)
+
+      queueError = null
+      later(1)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(repairs()).to.have.length(2)
+      expect((await row())?.lastSeenAt?.getTime()).to.equal(Date.now())
+    })
+
+    it('puts back the stamp of a Safe seen before when the repair cannot be queued', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      const seenBefore = new Date(NOW - 2 * 24 * 60 * 60 * 1000)
+      await Models.SafeAccount.updateOne(
+        { id: Models.SafeAccount.buildId(NETWORK, SAFE) },
+        { $set: { lastSeenAt: seenBefore } },
+      )
+      queueError = new Error('broker down')
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect((await row())?.lastSeenAt).to.deep.equal(seenBefore)
+    })
   })
 
   it('answers a chain with no Safe service without a check', async () => {

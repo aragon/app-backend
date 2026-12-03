@@ -98,11 +98,11 @@ and swallows its errors, a crawler can stop partway, the creation block may not 
 can stop past its first page when the budget runs out, and the `safe.track` job is dropped after its
 last retry. Each leaves a tracked Safe without one of its two stamps.
 
-A transfer crawl that stops short - a crawler stopped on a range it could not read, or the job failed - fails the
-`daoTransactions` job of a registered Safe, so the queue's bounded retry runs it again, resuming from its saved
-progress (6 attempts within about a minute, the same retry `safe.track` and `safe.refresh` use). A DAO's job keeps
-swallowing its failures. Every stop is logged. The repair below is the fallback once the retries are spent, and the
-only recovery for the other failures.
+A transfer crawl that stops short - a crawler stopped on a range it could not read or on a block range it could not
+resolve (the chain head lookup failed), or the job failed - fails the `daoTransactions` job of a registered Safe,
+so the queue's bounded retry runs it again, resuming from its saved progress (6 attempts within about a minute, the
+same retry `safe.track` and `safe.refresh` use). A DAO's job keeps swallowing its failures. Every stop is logged.
+The repair below is the fallback once the retries are spent, and the only recovery for the other failures.
 
 So when an open finds a tracked Safe missing either stamp, the backend queues `safe.track` again with
 `repair: true`. Repair mode:
@@ -115,7 +115,9 @@ So when an open finds a tracked Safe missing either stamp, the backend queues `s
 
 The answer to the app is still `tracked`. A repair is claimed atomically by moving `lastSeenAt`, so
 it runs at most once a day per Safe and once across concurrent opens. A Safe a workspace just
-registered has `lastSeenAt` set to that moment, so its first sync gets a day before any repair.
+registered has `lastSeenAt` set to that moment, so its first sync gets a day before any repair. If
+the repair job cannot be queued, the claim is released - `lastSeenAt` goes back to what it was, unless another
+write moved it since - and its cap slot refunded, so the next open tries again.
 
 This also covers Safes registered before the stamps existed: they have no `lastSeenAt`, so the first
 open of a workspace holding one repairs it.

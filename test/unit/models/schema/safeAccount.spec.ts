@@ -215,6 +215,44 @@ describe('Model: SafeAccount', () => {
     })
   })
 
+  describe('releaseRepair', () => {
+    const id = `${NETWORK}-${SAFE}`
+    const before = new Date('2026-11-30T10:00:00Z')
+    const now = new Date('2026-12-02T10:00:00Z')
+    const seen = async () => (await Models.SafeAccount.findOne({ id }).lean())?.lastSeenAt ?? null
+
+    it('puts back the stamp the claim replaced, so the Safe can be claimed again at once', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.updateOne({ id }, { $set: { lastSeenAt: before } })
+      await Models.SafeAccount.claimRepair(id, now)
+
+      await Models.SafeAccount.releaseRepair(id, now, before)
+
+      expect(await seen()).to.deep.equal(before)
+      expect(await Models.SafeAccount.claimRepair(id, now)).to.be.true
+    })
+
+    it('puts back a missing stamp', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.claimRepair(id, now)
+
+      await Models.SafeAccount.releaseRepair(id, now, null)
+
+      expect(await seen()).to.be.null
+    })
+
+    it('keeps a stamp another write set since the claim', async () => {
+      const after = new Date(now.getTime() + 1000)
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.claimRepair(id, now)
+      await Models.SafeAccount.updateOne({ id }, { $set: { lastSeenAt: after } })
+
+      await Models.SafeAccount.releaseRepair(id, now, null)
+
+      expect(await seen()).to.deep.equal(after)
+    })
+  })
+
   it('moves the transfer sync stamp only forward', async () => {
     const id = Models.SafeAccount.buildId(NETWORK, SAFE)
     const later = new Date('2026-12-02T00:00:00Z')

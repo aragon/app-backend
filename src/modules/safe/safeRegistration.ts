@@ -129,14 +129,17 @@ const SafeRegistrationModule = {
   async _repair(candidates: RepairCandidate[], now: number): Promise<void> {
     for (const { account, backfill, lastSeenAt } of candidates) {
       if (lastSeenAt && now - lastSeenAt.getTime() < Models.SafeAccount.SEEN_INTERVAL_MS) continue
+      const id = Models.SafeAccount.buildId(account.network, account.address)
+      const claimedAt = new Date(now)
       let slot: string | null = null
+      let claimed = false
       try {
         if (backfill) {
           slot = await SafeRegistrationModule._takeSlot(now)
           if (!slot) continue
         }
-        const id = Models.SafeAccount.buildId(account.network, account.address)
-        if (!(await Models.SafeAccount.claimRepair(id, new Date(now)))) {
+        claimed = await Models.SafeAccount.claimRepair(id, claimedAt)
+        if (!claimed) {
           await SafeRegistrationModule._refund(slot)
           continue
         }
@@ -145,6 +148,12 @@ const SafeRegistrationModule = {
       } catch (error) {
         logger.warn('Unable to queue the repair of an unsynced Safe', llo({ ...account, error }))
         await SafeRegistrationModule._refund(slot).catch(() => undefined)
+        // A claim kept without its job would hold the next repair back for a day.
+        if (claimed) {
+          await Models.SafeAccount.releaseRepair(id, claimedAt, lastSeenAt).catch(releaseError =>
+            logger.warn('Unable to release the repair claim of an unsynced Safe', llo({ ...account, releaseError })),
+          )
+        }
       }
     }
   },
