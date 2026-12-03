@@ -915,6 +915,7 @@ describe('Module: Workspace', () => {
       const tracked = { network: ETH, address: TOKEN }
       await Models.Dao.create({ ...DaoList[0], id: undefined, network: ETH, address: A, creatorAddress: B })
       await Models.SafeAccount.track(tracked.network, tracked.address)
+      await Models.SafeAccount.markTransfersSynced(tracked.network, tracked.address, new Date())
       const client = supertest(createApp().callback())
 
       const response = await client

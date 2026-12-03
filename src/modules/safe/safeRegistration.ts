@@ -6,6 +6,11 @@
  * The admin path is trusted and always re-queues the first sync. The workspace path is not: it is
  * idempotent, registers each Safe once however many workspaces ask, honours an admin removal, and
  * is capped per hour across every caller so it cannot drain the shared Safe API budget.
+ *
+ * The workspace path also repairs. A first sync can fail after it was queued - the job is dropped
+ * after its retries, a crawler stops on an error, the creation block cannot be found - and nothing
+ * else retries it. So an open that finds a tracked Safe with no transfer sync stamp queues the first
+ * sync again in repair mode, at most once a day per Safe.
  */
 
 import config from '@config'
@@ -62,12 +67,13 @@ const SafeRegistrationModule = {
       )
         .lean()
         .then(found => new Set(found.map(dao => Models.SafeAccount.buildId(dao.network, dao.address)))),
-      Models.SafeAccount.find({ id: { $in: ids } }, { id: 1, tracked: 1, blocked: 1 })
+      Models.SafeAccount.find({ id: { $in: ids } }, { id: 1, tracked: 1, blocked: 1, transfersSyncedAt: 1 })
         .lean()
         .then(found => new Map(found.map(row => [row.id, row]))),
     ])
 
     const tracked: string[] = []
+    const unsynced: SafeRef[] = []
     const results = await mapLimit<SafeRef, ISafeRegistrationResult>(
       accounts,
       CHECK_CONCURRENCY,
@@ -76,7 +82,8 @@ const SafeRegistrationModule = {
         const row = rows.get(id)
         if (daos.has(id)) return { ...account, status: ISafeRegistrationStatus.dao }
         if (row?.tracked) {
-          tracked.push(id)
+          if (row.transfersSyncedAt) tracked.push(id)
+          else unsynced.push(account)
           return { ...account, status: ISafeRegistrationStatus.tracked }
         }
         if (row?.blocked) return { ...account, status: ISafeRegistrationStatus.unsupported }
@@ -97,6 +104,7 @@ const SafeRegistrationModule = {
       },
     )
 
+    await SafeRegistrationModule._repair(unsynced, now)
     try {
       await Models.SafeAccount.touch(tracked, new Date(now))
     } catch (error) {
@@ -104,6 +112,24 @@ const SafeRegistrationModule = {
     }
 
     return results
+  },
+
+  /**
+   * Queue the first sync again for tracked Safes whose transfers never reached the head. The claim
+   * marks each as seen, so it runs at most once a day per Safe and once across concurrent opens. A
+   * repair that cannot be queued waits for the next day's open.
+   */
+  async _repair(accounts: SafeRef[], now: number): Promise<void> {
+    for (const account of accounts) {
+      try {
+        const id = Models.SafeAccount.buildId(account.network, account.address)
+        if (!(await Models.SafeAccount.claimRepair(id, new Date(now)))) continue
+        await SafeRegistrationModule._queueStart(account, true)
+        logger.info('Repair of an unsynced Safe queued by a workspace', llo(account))
+      } catch (error) {
+        logger.warn('Unable to queue the repair of an unsynced Safe', llo({ ...account, error }))
+      }
+    }
   },
 
   /** Check, take a slot of the hourly cap, claim, queue - each step undone if a later one fails. */
@@ -166,10 +192,12 @@ const SafeRegistrationModule = {
     await SafeReadRequestModule.send({ sentAt: now, network, address, kind: ISafeReadKind.info })
   },
 
-  async _queueStart({ network, address }: SafeRef): Promise<void> {
+  async _queueStart({ network, address }: SafeRef, repair = false): Promise<void> {
     await RabbitMQHelper.sendMessage(
       EnumQueueName.safeTrack,
-      { id: `safe-track-${network}-${address}`, params: { network, address } },
+      repair
+        ? { id: `safe-track-${network}-${address}-repair`, params: { network, address, repair: true } }
+        : { id: `safe-track-${network}-${address}`, params: { network, address } },
       { throwOnError: true },
     )
   },

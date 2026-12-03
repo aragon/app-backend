@@ -163,6 +163,47 @@ describe('Model: SafeAccount', () => {
     expect(await Models.SafeAccount.touch([], nextDay)).to.be.undefined
   })
 
+  describe('claimRepair', () => {
+    // Built from the raw parts: the models load after the suite is defined.
+    const id = `${NETWORK}-${SAFE}`
+    const now = new Date('2026-12-02T10:00:00Z')
+    const later = (hours: number) => new Date(now.getTime() + hours * 60 * 60 * 1000)
+
+    it('grants a tracked unsynced Safe once a day and marks it seen', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+
+      expect(await Models.SafeAccount.claimRepair(id, now)).to.be.true
+      expect((await Models.SafeAccount.findOne({ id }).lean())?.lastSeenAt).to.deep.equal(now)
+      expect(await Models.SafeAccount.claimRepair(id, later(23))).to.be.false
+      expect(await Models.SafeAccount.claimRepair(id, later(25))).to.be.true
+    })
+
+    it('waits a day after a workspace registered the Safe, so its first sync can finish', async () => {
+      await Models.SafeAccount.claim(NETWORK, SAFE, now)
+
+      expect(await Models.SafeAccount.claimRepair(id, later(1))).to.be.false
+      expect(await Models.SafeAccount.claimRepair(id, later(25))).to.be.true
+    })
+
+    it('refuses a synced, untracked or unknown Safe', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, now)
+      await Models.SafeAccount.ensure(NETWORK, OTHER_SAFE)
+
+      expect(await Models.SafeAccount.claimRepair(id, now)).to.be.false
+      expect(await Models.SafeAccount.claimRepair(`${NETWORK}-${OTHER_SAFE}`, now)).to.be.false
+      expect(await Models.SafeAccount.claimRepair('unknown', now)).to.be.false
+    })
+
+    it('grants one of several concurrent claims', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+
+      const claims = await Promise.all(Array.from({ length: 5 }, () => Models.SafeAccount.claimRepair(id, now)))
+
+      expect(claims.filter(Boolean)).to.have.length(1)
+    })
+  })
+
   it('moves the transfer sync stamp only forward', async () => {
     const id = Models.SafeAccount.buildId(NETWORK, SAFE)
     const later = new Date('2026-12-02T00:00:00Z')

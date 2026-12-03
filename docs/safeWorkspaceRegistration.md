@@ -19,7 +19,7 @@ One entry per distinct account, in request order:
 | `status` | Meaning | What the app does |
 | --- | --- | --- |
 | `dao` | An indexed DAO. Needs no registration | Nothing |
-| `tracked` | Registered before, by an admin or an earlier open | Nothing |
+| `tracked` | Registered before, by an admin or an earlier open. If its first sync never finished, the backend queues it again (see Repair) | Nothing |
 | `registered` | Registered by this request; the first sync is queued | Refetch assets and transactions later |
 | `deferred` | The hourly registration cap is reached. Carries `retryAfter` (seconds) | Ask again on a later open |
 | `unsupported` | Not a Safe, a chain with no Safe transaction service, or a Safe an admin removed. May carry `error.code` | Nothing; asking again changes nothing |
@@ -59,6 +59,29 @@ holds it registers it.
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the
   cap slot refunded, so the next open tries again.
+
+## Repair
+
+A first sync can also fail after it was queued, and nothing else retries it: the transfer job logs
+and swallows its errors, a crawler can stop partway, the creation block may not be found, and the
+`safe.track` job is dropped after its last retry. Each leaves the Safe tracked with no
+`transfersSyncedAt`, so its coverage stays `unverified`.
+
+So when an open finds a tracked Safe with no `transfersSyncedAt`, the backend queues `safe.track`
+again with `repair: true`. Repair mode:
+
+- seeds the owners if they are missing,
+- rebuilds native withdraws from the stored executions,
+- queues the history backfill **only if no history page was ever stored**, so it spends no Safe API
+  budget on a Safe whose backfill ran,
+- re-runs the transfer crawl, which resumes from its stored progress.
+
+The answer to the app is still `tracked`. A repair is claimed atomically by moving `lastSeenAt`, so
+it runs at most once a day per Safe and once across concurrent opens. A Safe a workspace just
+registered has `lastSeenAt` set to that moment, so its first sync gets a day before any repair.
+
+This also covers Safes registered before the sync stamp existed: they have no `lastSeenAt`, so the
+first open of a workspace holding one repairs it.
 
 Each registration costs a full-depth history backfill - two Safe API budget units for most Safes, up
 to `SAFE_API_BACKFILL_HISTORY_PAGES + 1` - and a transfer crawl from the Safe's creation block.

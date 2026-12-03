@@ -147,14 +147,32 @@ export default class SafeAccount extends Model {
     )
   }
 
+  /** How often a workspace open may write `lastSeenAt`, and so how often it may repair an unsynced Safe. */
+  static readonly SEEN_INTERVAL_MS = 24 * 60 * 60 * 1000
+
+  static _seenDue(now: Date) {
+    return { $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: new Date(now.getTime() - this.SEEN_INTERVAL_MS) } }] }
+  }
+
   /** Mark tracked Safes as asked for by a workspace, at most once a day each so an open costs no write. */
   static async touch(ids: string[], now: Date) {
     if (!ids.length) return
-    const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000)
     return await this.updateMany(
-      { id: { $in: ids }, tracked: true, $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: dayAgo } }] },
+      { id: { $in: ids }, tracked: true, ...this._seenDue(now) },
       { $set: { lastSeenAt: now } },
     )
+  }
+
+  /**
+   * Mark a tracked Safe with no transfer sync stamp as seen, and true when that is due: its first sync
+   * did not finish, and this caller may queue a repair. At most once a day, and one caller of several.
+   */
+  static async claimRepair(id: string, now: Date): Promise<boolean> {
+    const result = await this.updateOne(
+      { id, tracked: true, transfersSyncedAt: null, ...this._seenDue(now) },
+      { $set: { lastSeenAt: now } },
+    )
+    return result.modifiedCount > 0
   }
 
   /** A transfer crawl reached the chain head cleanly. Only moves forward. */

@@ -88,6 +88,7 @@ describe('Module: SafeRegistration', () => {
       creatorAddress: DAO,
     })
     await Models.SafeAccount.track(NETWORK, SAFE)
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
     await Models.SafeAccount.track(NETWORK, OTHER_SAFE)
     await Models.SafeAccount.untrack(NETWORK, OTHER_SAFE)
 
@@ -106,6 +107,65 @@ describe('Module: SafeRegistration', () => {
     expect(await capUsed()).to.equal(0)
     expect((await row(SAFE))?.lastSeenAt).to.deep.equal(new Date(NOW))
     expect((await row(OTHER_SAFE))?.lastSeenAt).to.be.null
+  })
+
+  describe('repair of a tracked Safe whose first sync did not finish', () => {
+    const repairs = () => sent(EnumQueueName.safeTrack).filter(call => call.args[1].params.repair)
+    const later = (hours: number) => clock.tick(hours * 60 * 60 * 1000)
+
+    it('queues the first sync again in repair mode, at most once a day, and still answers tracked', async () => {
+      // An admin registration from before the sync stamp existed: never seen by a workspace.
+      await Models.SafeAccount.track(NETWORK, SAFE)
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result).to.deep.equal({ network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.tracked })
+      expect(repairs().map(call => call.args.slice(1))).to.deep.equal([
+        [
+          { id: `safe-track-${NETWORK}-${SAFE}-repair`, params: { network: NETWORK, address: SAFE, repair: true } },
+          { throwOnError: true },
+        ],
+      ])
+      expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+      expect(await capUsed()).to.equal(0)
+
+      later(25)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(2)
+    })
+
+    it('gives a Safe it just registered a day to finish its first sync', async () => {
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      later(2)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(0)
+
+      later(23)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(1)
+    })
+
+    it('leaves a synced Safe alone', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(send.notCalled).to.be.true
+    })
+
+    it('still answers when the repair cannot be queued', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      queueError = new Error('broker down')
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.tracked)
+      expect((logger.warn as sinon.SinonStub).calledWithMatch('Unable to queue the repair of an unsynced Safe')).to.be
+        .true
+    })
   })
 
   it('answers a chain with no Safe service without a check', async () => {
@@ -242,10 +302,12 @@ describe('Module: SafeRegistration', () => {
 
   it('answers even when marking tracked Safes as seen fails', async () => {
     await Models.SafeAccount.track(NETWORK, SAFE)
-    sandbox.stub(Models.SafeAccount, 'touch').rejects(new Error('database down'))
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+    const touch = sandbox.stub(Models.SafeAccount, 'touch').rejects(new Error('database down'))
 
     const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
 
+    expect(touch.calledOnce).to.be.true
     expect(result.status).to.equal(ISafeRegistrationStatus.tracked)
   })
 

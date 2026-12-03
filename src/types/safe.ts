@@ -249,6 +249,11 @@ export interface IQueueSafeTrack {
   network: NetworksEnum
   /** Checksummed. */
   address: HexAddress
+  /**
+   * Re-run the first sync of a Safe that never finished it. Skips the history backfill when a history
+   * page is already stored, so a repair costs no Safe API budget for a Safe whose backfill ran.
+   */
+  repair?: boolean
 }
 
 export interface IQueueSafeRead {
