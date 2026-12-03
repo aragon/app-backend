@@ -6,6 +6,8 @@ import SafeRegistrationModule from '@modules/safe/safeRegistration'
 import {
   EnumQueueName,
   type HexAddress,
+  IPluginInterfaceType,
+  IPluginStatus,
   ISafeAccountSource,
   ISafeErrorCode,
   ISafeReadKind,
@@ -107,6 +109,56 @@ describe('Module: SafeRegistration', () => {
     expect(await capUsed()).to.equal(0)
     expect((await row(SAFE))?.lastSeenAt).to.deep.equal(new Date(NOW))
     expect((await row(OTHER_SAFE))?.lastSeenAt).to.be.null
+  })
+
+  describe('a Safe a DAO uses', () => {
+    beforeEach(async () => {
+      await Models.Plugin.create({
+        address: SAFE,
+        daoAddress: DAO,
+        network: NETWORK,
+        transactionHash: '0xplugin',
+        blockNumber: 1,
+        interfaceType: IPluginInterfaceType.safe,
+        status: IPluginStatus.installed,
+        isSupported: true,
+        isProcess: true,
+        isBody: false,
+      })
+    })
+
+    it('registers without the Safe check or the hourly cap, and syncs only what it lacks', async () => {
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result).to.deep.equal({ network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.registered })
+      expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+      expect(sent(EnumQueueName.safeTrack).map(call => call.args[1])).to.deep.equal([
+        { id: `safe-track-${NETWORK}-${SAFE}-repair`, params: { network: NETWORK, address: SAFE, repair: true } },
+      ])
+      expect(await row()).to.include({ tracked: true, source: ISafeAccountSource.workspace })
+      expect(await capUsed()).to.equal(0)
+    })
+
+    it('hands the Safe back when its sync cannot be queued, without touching the cap', async () => {
+      queueError = new Error('broker down')
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.unavailable)
+      expect(await row()).to.include({ tracked: false })
+      expect(await Models.SafeCache.countDocuments()).to.equal(0)
+    })
+
+    it('still answers a Safe of an uninstalled process through the Safe check and the cap', async () => {
+      await Models.Plugin.updateOne({ address: SAFE }, { $set: { status: IPluginStatus.uninstalled } })
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(sent(EnumQueueName.safeRead)).to.have.length(1)
+      expect(await capUsed()).to.equal(1)
+    })
   })
 
   describe('repair of a tracked Safe whose first sync did not finish', () => {

@@ -17,6 +17,7 @@ import config from '@config'
 import { Models } from '@dbModels'
 import RabbitMQHelper from '@helpers/rabbitMQ'
 import logger from '@logger'
+import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
 import {
   EnumQueueName,
@@ -132,36 +133,50 @@ const SafeRegistrationModule = {
     }
   },
 
-  /** Check, take a slot of the hourly cap, claim, queue - each step undone if a later one fails. */
+  /**
+   * Check, take a slot of the hourly cap, claim, queue - each step undone if a later one fails.
+   *
+   * A Safe some DAO uses as a body or process skips the check and the cap: it is a known Safe, the set
+   * of them is bounded by what DAOs install, and its owners and history are already stored. Its first
+   * sync runs in repair mode, so only the transfer crawl it never had runs - no Safe API budget.
+   */
   async _claim(account: SafeRef, now: number): Promise<ISafeRegistrationResult> {
     const { network, address } = account
-    try {
-      await SafeRegistrationModule._checkSafe(account, now)
-    } catch (error) {
-      const safeError = SafeReadRequestModule.getError(error)
-      if (!safeError) throw error
-      const unsupported = [ISafeErrorCode.notFound, ISafeErrorCode.unsupportedChain].includes(safeError.code)
-      return {
-        ...account,
-        status: unsupported ? ISafeRegistrationStatus.unsupported : ISafeRegistrationStatus.unavailable,
-        error: { code: safeError.code },
-        ...(safeError.retryAfter != null && { retryAfter: safeError.retryAfter }),
+    const daoSafe = await SafeBodyMembersModule.isTracked(address, network)
+
+    let budgetId: string | null = null
+    if (!daoSafe) {
+      try {
+        await SafeRegistrationModule._checkSafe(account, now)
+      } catch (error) {
+        const safeError = SafeReadRequestModule.getError(error)
+        if (!safeError) throw error
+        const unsupported = [ISafeErrorCode.notFound, ISafeErrorCode.unsupportedChain].includes(safeError.code)
+        return {
+          ...account,
+          status: unsupported ? ISafeRegistrationStatus.unsupported : ISafeRegistrationStatus.unavailable,
+          error: { code: safeError.code },
+          ...(safeError.retryAfter != null && { retryAfter: safeError.retryAfter }),
+        }
+      }
+
+      budgetId = Models.SafeCache.registrationBudgetId(now)
+      if (!(await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR, now))) {
+        logger.warn('Workspace Safe registration cap reached for this hour', llo({ network, address }))
+        return {
+          ...account,
+          status: ISafeRegistrationStatus.deferred,
+          retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
+        }
       }
     }
-
-    const budgetId = Models.SafeCache.registrationBudgetId(now)
-    if (!(await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR, now))) {
-      logger.warn('Workspace Safe registration cap reached for this hour', llo({ network, address }))
-      return {
-        ...account,
-        status: ISafeRegistrationStatus.deferred,
-        retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
-      }
+    const refund = async () => {
+      if (budgetId) await Models.SafeCache.refundBudget(budgetId)
     }
 
     if (!(await Models.SafeAccount.claim(network, address, new Date(now)))) {
       // Another request registered it first, or an admin removed it meanwhile. No sync of ours runs.
-      await Models.SafeCache.refundBudget(budgetId)
+      await refund()
       const row = await Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(network, address) }).lean()
       return {
         ...account,
@@ -170,12 +185,12 @@ const SafeRegistrationModule = {
     }
 
     try {
-      await SafeRegistrationModule._queueStart(account)
+      await SafeRegistrationModule._queueStart(account, daoSafe)
     } catch (error) {
       // A tracked Safe whose first sync never runs would answer `tracked` forever, so hand it back.
       logger.warn('Unable to queue the first sync of a workspace Safe', llo({ network, address, error }))
       await Models.SafeAccount.release(network, address)
-      await Models.SafeCache.refundBudget(budgetId)
+      await refund()
       return {
         ...account,
         status: ISafeRegistrationStatus.unavailable,
@@ -183,7 +198,7 @@ const SafeRegistrationModule = {
       }
     }
 
-    logger.info('Safe registered by a workspace', llo({ network, address }))
+    logger.info('Safe registered by a workspace', llo({ network, address, daoSafe }))
     return { ...account, status: ISafeRegistrationStatus.registered }
   },
 

@@ -20,46 +20,52 @@ import type { PipelineStage, QueryFilter } from 'mongoose'
 const WorkspacePendingTransactions = {
   /**
    * Coverage of the pending Safe transactions of each tracked Safe, with the index coverage for every
-   * other account. With `transfers`, a tracked Safe's list also holds its transfers, so it is complete
-   * only once those are indexed; without it - the to-do list, which holds pending rows only - the
-   * queue's freshness alone decides.
+   * other account. A Safe is tracked when a DAO uses it as a body or process, or when it is registered.
+   *
+   * With `transfers`, a Safe tracked only by registration is complete once its transfers are indexed
+   * too, since the list holds them. A DAO's Safe keeps the queue's status, as it always has: its
+   * pending rows are what the list has always covered for it, and its transfer sync, which starts when
+   * a workspace registers it, must not take that away while it runs. Until that sync reaches the head
+   * it is marked `stale` instead - shown, possibly behind - without queueing a queue pull for it.
+   * Without `transfers` - the to-do list, which holds pending rows only - the queue's freshness alone
+   * decides for every Safe.
    */
   async coverage(
     accounts: IWorkspaceAccountRef[],
     { transfers = true }: { transfers?: boolean } = {},
   ): Promise<{ coverage: IWorkspaceCoverage[]; stale: IWorkspaceAccountRef[]; tracked: IWorkspaceAccountRef[] }> {
-    const [rows, indexed, trackedFlags] = await Promise.all([
+    const [rows, indexed, daoSafeFlags] = await Promise.all([
       Models.SafeAccount.find(WorkspaceAccountScope.filter(accounts, 'safeAddress'))
-        .select('network safeAddress queueFetchedAt queueComplete')
+        .select('network safeAddress queueFetchedAt queueComplete tracked')
         .lean(),
       WorkspaceAccounts.coverage(accounts, 'transactions'),
       Promise.all(
-        accounts.map(account =>
-          SafeBodyMembersModule.isTrackedOrRegistered(account.address as HexAddress, account.network),
-        ),
+        accounts.map(account => SafeBodyMembersModule.isTracked(account.address as HexAddress, account.network)),
       ),
     ])
-    const safes = new Map<string, Pick<SafeAccount, 'queueFetchedAt' | 'queueComplete'>>(
+    const safes = new Map<string, Pick<SafeAccount, 'queueFetchedAt' | 'queueComplete' | 'tracked'>>(
       rows.map(row => [WorkspaceAccountScope.key({ network: row.network, address: row.safeAddress }), row]),
     )
     const stale: IWorkspaceAccountRef[] = []
     const tracked: IWorkspaceAccountRef[] = []
     const coverage: IWorkspaceCoverage[] = accounts.map((account, index) => {
-      if (!trackedFlags[index]) return indexed[index]
+      const safe = safes.get(WorkspaceAccountScope.key(account))
+      const daoSafe = daoSafeFlags[index]
+      if (!daoSafe && !safe?.tracked) return indexed[index]
       tracked.push(account)
       if (!getSafeShortName(account.network)) {
         return { account, resource: 'transactions', source: 'safe', status: 'unsupported' }
       }
 
-      const freshness = SafeTransactionsModule.freshnessOf(safes.get(WorkspaceAccountScope.key(account)) ?? null)
+      const freshness = SafeTransactionsModule.freshnessOf(safe ?? null)
       if (freshness.stale) stale.push(account)
-      const transfersIndexed = !transfers || indexed[index].status === 'available'
+      const transfersSynced = !transfers || indexed[index].status === 'available'
       return {
         account,
         resource: 'transactions',
         source: 'safe',
-        status: !transfersIndexed ? 'unverified' : freshness.partial ? 'partial' : 'available',
-        ...(freshness.stale && { stale: true }),
+        status: !transfersSynced && !daoSafe ? 'unverified' : freshness.partial ? 'partial' : 'available',
+        ...((freshness.stale || (daoSafe && !transfersSynced)) && { stale: true }),
       }
     })
     return { coverage, stale, tracked }

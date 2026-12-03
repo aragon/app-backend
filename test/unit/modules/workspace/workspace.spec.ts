@@ -580,8 +580,36 @@ describe('Module: Workspace', () => {
     const result = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
 
     expect(result.data.map(item => item.id)).to.deep.equal([pending.id])
-    // A DAO process is not a registration: its pending rows are stored, its transfers are not indexed.
-    expect(result.coverage[0]).to.include({ source: 'safe', status: 'unverified' })
+    // A DAO's Safe keeps the status it always had, from its pending queue, synced transfers or not.
+    expect(result.coverage[0]).to.include({ source: 'safe', status: 'available' })
+
+    // Registered by a workspace, its queue fresh and its first transfer crawl still running: still
+    // available, marked stale until the transfers reach the head - and that queues no queue pull.
+    const id = Models.SafeAccount.buildId(SCOPE[0].network, SCOPE[0].address)
+    await Models.SafeAccount.updateOne(
+      { id },
+      { $set: { tracked: true, blocked: false, queueFetchedAt: new Date(), queueComplete: true } },
+    )
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const read = async () =>
+      (await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))).coverage[0]
+
+    expect(await read()).to.deep.equal({
+      account: SCOPE[0],
+      resource: 'transactions',
+      source: 'safe',
+      status: 'available',
+      stale: true,
+    })
+    expect(send.called).to.be.false
+
+    await Models.SafeAccount.markTransfersSynced(SCOPE[0].network, SCOPE[0].address, new Date())
+    expect(await read()).to.deep.equal({
+      account: SCOPE[0],
+      resource: 'transactions',
+      source: 'safe',
+      status: 'available',
+    })
   })
 
   it('reports a Safe process on citrea as unsupported without queuing a refresh', async () => {

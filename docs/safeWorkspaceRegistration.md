@@ -36,16 +36,29 @@ Registration is not instant: the first sync crawls the Safe's transfers from its
 | Resource | Before the first transfer crawl reaches the head | After |
 | --- | --- | --- |
 | `assets` | `source: index`, `unverified` | `source: index`, `available` |
-| `transactions` | `source: safe`, `unverified` | `source: safe`, the pending queue's `available` / `partial` (+ `stale`) |
+| `transactions` | `source: safe`, `unverified` - a DAO's Safe: the pending queue's status with `stale: true`, see below | `source: safe`, the pending queue's `available` / `partial` (+ `stale`) |
 | `proposals` | `unverified` | `unverified` - a Safe has no indexed proposals |
 | `todo` | the pending queue's status | unchanged - the to-do list holds pending rows only |
 
 `/v2/workspaces/query/accounts` reports `tracked: true` for a registered Safe and `indexed: true`
 once its transfers are synced.
 
-A Safe that is only a DAO body or process, and not registered, now reports `transactions` as
-`unverified`: its pending rows are stored, its transfers are not indexed. Opening any workspace that
-holds it registers it.
+## A DAO's Safe
+
+A Safe some DAO uses as a stage body or as a process keeps the status it had: its `transactions`
+coverage comes from its pending queue, registered or not, synced or not. Until its transfers are
+indexed it also carries `stale: true` - the list is shown and may be behind - which queues no queue
+pull. Once synced it reads exactly like a standalone registered Safe. Nothing
+a DAO reads changes either - DAO assets, transactions and metrics are keyed by the DAO address, and
+its member count reads owners that registration does not touch.
+
+Registration only adds what such a Safe never had, its own transfers and assets. Because its owners
+and its Safe history are already stored by the DAO association, registering it:
+
+- skips the onchain Safe check and the hourly cap - the set of DAO Safes is bounded by what DAOs
+  install, so it is no abuse vector, and a rollout cannot be held back by the cap,
+- runs its first sync in repair mode: no history backfill when history is stored, so no Safe API
+  budget - only the transfer crawl from its creation block.
 
 ## Guards
 
@@ -54,7 +67,8 @@ holds it registers it.
 - **Onchain check first.** The Safe is read from chain through the gateway (cached, no Safe API
   budget) before anything is written.
 - **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) new registrations per hour across
-  every caller. Zero turns workspace registration off. Admin registration is not capped.
+  every caller. Zero turns workspace registration off. Admin registration, and registration of a
+  Safe a DAO uses, are not capped.
 - **Admin removal sticks.** `DELETE /safes/:network/:address` sets `blocked`; only an admin add
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the
@@ -83,7 +97,7 @@ registered has `lastSeenAt` set to that moment, so its first sync gets a day bef
 This also covers Safes registered before the sync stamp existed: they have no `lastSeenAt`, so the
 first open of a workspace holding one repairs it.
 
-Each registration costs a full-depth history backfill - two Safe API budget units for most Safes, up
+Each registration of a Safe no DAO uses costs a full-depth history backfill - two Safe API budget units for most Safes, up
 to `SAFE_API_BACKFILL_HISTORY_PAGES + 1` - and a transfer crawl from the Safe's creation block.
 
 ## Stored per Safe (`SafeAccount`)
