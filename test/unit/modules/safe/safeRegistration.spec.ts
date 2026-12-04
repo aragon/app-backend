@@ -2,6 +2,7 @@ import config from '@config'
 import { Models } from '@dbModels'
 import RabbitMQHelper from '@helpers/rabbitMQ'
 import logger from '@logger'
+import SafeRegistrationMetrics from '@modules/safe/registrationMetrics'
 import SafeRegistrationModule from '@modules/safe/safeRegistration'
 import {
   EnumQueueName,
@@ -45,6 +46,16 @@ describe('Module: SafeRegistration', () => {
   const callerUsed = async (caller = CALLER) =>
     (await Models.SafeCache.findOne({ id: Models.SafeCache.registrationCallerBudgetId(caller, NOW) }).lean())?.count ??
     0
+  const deferredLogs = () =>
+    (logger.warn as sinon.SinonStub)
+      .getCalls()
+      .filter(call => call.args[0] === 'Workspace Safe registrations deferred for this hour')
+      .map(call => {
+        const { caller, byCap, byCallerLimit } = call.args[1]
+        return { caller, byCap, byCallerLimit }
+      })
+  const deferredCount = async (limit: 'cap' | 'caller') =>
+    (await SafeRegistrationMetrics.deferred.get()).values.find(value => value.labels.limit === limit)?.value ?? 0
   const row = (address: HexAddress = SAFE) =>
     Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(NETWORK, address) }).lean()
   /** Both sync stamps, as a complete first sync leaves them. */
@@ -62,6 +73,7 @@ describe('Module: SafeRegistration', () => {
     queueError = null
     cap = config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR
     callerLimit = config.SAFE_API.REGISTRATION_PER_CALLER_PER_HOUR
+    SafeRegistrationMetrics.deferred.reset()
     send = sandbox.stub(RabbitMQHelper, 'sendMessage').callsFake(async (queue, message: any) => {
       if (queue === EnumQueueName.safeRead) return typeof reply === 'function' ? reply(message.params) : reply
       if (queue === EnumQueueName.safeTrack && queueError) throw queueError
@@ -421,6 +433,27 @@ describe('Module: SafeRegistration', () => {
     expect(await capUsed()).to.equal(1)
   })
 
+  it('counts every deferred account and logs them once per request', async () => {
+    config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+    const results = await ensure([
+      { network: NETWORK, address: SAFE },
+      { network: NETWORK, address: OTHER_SAFE },
+      { network: NETWORK, address: DAO },
+    ])
+
+    expect(results.every(result => result.status === ISafeRegistrationStatus.deferred)).to.be.true
+    expect(await deferredCount('cap')).to.equal(3)
+    expect(deferredLogs()).to.deep.equal([{ caller: CALLER, byCap: 3, byCallerLimit: 0 }])
+  })
+
+  it('logs nothing about deferral when every account went through', async () => {
+    await ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(deferredLogs()).to.deep.equal([])
+    expect(await deferredCount('cap')).to.equal(0)
+  })
+
   it('reads the cap once per request, and not at all when no account needs a check', async () => {
     const isCapSpent = sandbox.spy(SafeRegistrationModule, '_spentLimit')
 
@@ -497,7 +530,8 @@ describe('Module: SafeRegistration', () => {
         retryAfter: 45 * 60,
       })
       expect(sent(EnumQueueName.safeRead)).to.have.length(reads)
-      expect((logger.warn as sinon.SinonStub).lastCall.args[1]).to.include({ limit: 'caller', caller: CALLER })
+      expect(deferredLogs()).to.deep.equal([{ caller: CALLER, byCap: 0, byCallerLimit: 1 }])
+      expect(await deferredCount('caller')).to.equal(1)
 
       const [registered] = await ensure([{ network: NETWORK, address: OTHER_SAFE }], OTHER_CALLER)
       expect(registered.status).to.equal(ISafeRegistrationStatus.registered)
@@ -519,7 +553,7 @@ describe('Module: SafeRegistration', () => {
         ISafeRegistrationStatus.registered,
       ])
       // Both cleared the read before either was charged, so the charge turns the second away.
-      expect((logger.warn as sinon.SinonStub).lastCall.args[1]).to.include({ limit: 'caller' })
+      expect(deferredLogs()).to.deep.equal([{ caller: CALLER, byCap: 0, byCallerLimit: 1 }])
       expect(sent(EnumQueueName.safeTrack)).to.have.length(1)
       expect(await callerUsed()).to.equal(1)
       expect(await capUsed()).to.equal(1)
@@ -536,7 +570,9 @@ describe('Module: SafeRegistration', () => {
       expect(results.filter(result => result.status === ISafeRegistrationStatus.deferred)).to.have.length(1)
       expect(await capUsed()).to.equal(1)
       expect(await callerUsed()).to.equal(1)
-      expect((logger.warn as sinon.SinonStub).lastCall.args[1]).to.include({ limit: 'cap', caller: CALLER })
+      expect(deferredLogs()).to.deep.equal([{ caller: CALLER, byCap: 1, byCallerLimit: 0 }])
+      expect(await deferredCount('cap')).to.equal(1)
+      expect(await deferredCount('caller')).to.equal(0)
     })
 
     it('gives the caller its slot back when taking the global slot fails', async () => {

@@ -105,6 +105,30 @@ stopped early; both get one.
 A backfill costs two Safe API budget units for most Safes, up to `SAFE_API_BACKFILL_HISTORY_PAGES + 1`.
 The transfer crawl costs RPC only.
 
+## Monitoring
+
+On the API service's metrics (PrometheusStore -> admin-api `/metrics` -> Grafana):
+
+| Metric | What it says |
+| --- | --- |
+| `safe_registration_deferred_total{limit}` | Accounts answered `deferred`, by `cap` or `caller`. One per account, not per request |
+| `safe_registration_cap_used` | Slots of the global cap taken this UTC hour, repairs included. Read from Mongo |
+| `safe_registration_cap_limit`, `safe_registration_caller_limit` | The configured limits |
+
+Alert on `increase(safe_registration_deferred_total{limit="cap"}[1h]) > 0` (real users were turned
+away), and for early warning on `safe_registration_cap_used / safe_registration_cap_limit > 0.8`. A
+rising `limit="caller"` with no `cap` means one caller is asking too much, not that the cap is short.
+The counter lives in process memory and the store keeps one snapshot per service, so it reads right
+while the API runs as one instance; the gauges read Mongo.
+
+Logs, one line per request:
+
+- `Workspace Safe registrations deferred for this hour` - `caller`, `byCap`, `byCallerLimit`. Names
+  the caller behind a spent limit.
+- `Workspace track request without a readable client IP` - which forwarding headers were present
+  and the user agent. Should never appear behind the app's proxy: every such request shares the
+  `unknown` caller's limit, so alert on any.
+
 ## Repair
 
 A first sync can also fail after it was queued, and nothing else retries it: the transfer job logs

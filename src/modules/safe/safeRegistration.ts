@@ -20,6 +20,7 @@ import config from '@config'
 import { Models } from '@dbModels'
 import RabbitMQHelper from '@helpers/rabbitMQ'
 import logger from '@logger'
+import SafeRegistrationMetrics, { type SpentLimit } from '@modules/safe/registrationMetrics'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
 import {
   EnumQueueName,
@@ -40,8 +41,8 @@ const HOUR_MS = 60 * 60 * 1000
 const CHECK_CONCURRENCY = 4
 
 type SafeRef = { network: NetworksEnum; address: HexAddress }
-/** Which limit turned a registration away: the global hourly cap, or the caller's own hourly limit. */
-type SpentLimit = 'cap' | 'caller'
+/** Accounts one request answered `deferred`, by the limit that was reached. */
+type DeferredTally = Record<SpentLimit, number>
 /** A tracked Safe whose first sync did not finish; `backfill` when no history backfill completed. */
 type RepairCandidate = { account: SafeRef; backfill: boolean; lastSeenAt: Date | null }
 
@@ -87,6 +88,7 @@ const SafeRegistrationModule = {
 
     const tracked: string[] = []
     const unsynced: RepairCandidate[] = []
+    const deferred: DeferredTally = { cap: 0, caller: 0 }
     // Read once, and only if some account gets that far: with the hour spent, for everyone or for this
     // caller, answer `deferred` before a Safe check, so a full cap costs no gateway read per account.
     let spent: Promise<SpentLimit | null> | null = null
@@ -114,14 +116,24 @@ const SafeRegistrationModule = {
 
         try {
           const limit = await spentLimit()
-          if (limit) return SafeRegistrationModule._deferred(account, now, limit, caller)
-          return await SafeRegistrationModule._claim(account, now, caller)
+          if (limit) return SafeRegistrationModule._deferred(account, now, limit, deferred)
+          return await SafeRegistrationModule._claim(account, now, caller, deferred)
         } catch (error) {
           logger.warn('Unable to register a Safe for a workspace', llo({ ...account, error }))
           return { ...account, status: ISafeRegistrationStatus.unavailable }
         }
       },
     )
+
+    if (deferred.cap || deferred.caller) {
+      // One line per request, not per account: a spent cap would otherwise log every untracked Safe of
+      // every workspace open. It names the caller, to tell an hour spent for everyone from one caller
+      // asking too much.
+      logger.warn(
+        'Workspace Safe registrations deferred for this hour',
+        llo({ caller, byCap: deferred.cap, byCallerLimit: deferred.caller }),
+      )
+    }
 
     await SafeRegistrationModule._repair(unsynced, now)
     try {
@@ -223,12 +235,10 @@ const SafeRegistrationModule = {
     return own ? 'caller' : null
   },
 
-  /**
-   * Past the cap or the caller's limit: ask again once the hour rolls over. The log names the limit and
-   * the caller, to tell an hour spent for everyone from one caller asking too much.
-   */
-  _deferred(account: SafeRef, now: number, limit: SpentLimit, caller: string): ISafeRegistrationResult {
-    logger.warn('Workspace Safe registration deferred for this hour', llo({ ...account, limit, caller }))
+  /** Past the cap or the caller's limit: ask again once the hour rolls over. Counted, logged by `ensure`. */
+  _deferred(account: SafeRef, now: number, limit: SpentLimit, tally: DeferredTally): ISafeRegistrationResult {
+    tally[limit] += 1
+    SafeRegistrationMetrics.deferred.inc({ limit })
     return {
       ...account,
       status: ISafeRegistrationStatus.deferred,
@@ -249,7 +259,12 @@ const SafeRegistrationModule = {
    * repair mode, which backfills only when no backfill completed - so a Safe whose history its DAO
    * association already backfilled crawls its transfers without spending Safe API budget again.
    */
-  async _claim(account: SafeRef, now: number, caller: string): Promise<ISafeRegistrationResult> {
+  async _claim(
+    account: SafeRef,
+    now: number,
+    caller: string,
+    deferred: DeferredTally,
+  ): Promise<ISafeRegistrationResult> {
     const { network, address } = account
     try {
       await SafeRegistrationModule._checkSafe(account, now)
@@ -267,7 +282,7 @@ const SafeRegistrationModule = {
 
     // The cap or the caller's limit can fill between the read in `ensure` and here; the charge decides.
     const taken = await SafeRegistrationModule._takeRegistrationSlots(now, caller)
-    if ('spent' in taken) return SafeRegistrationModule._deferred(account, now, taken.spent, caller)
+    if ('spent' in taken) return SafeRegistrationModule._deferred(account, now, taken.spent, deferred)
     const refund = () => SafeRegistrationModule._refund(...taken.slots)
 
     if (!(await Models.SafeAccount.claim(network, address, new Date(now)))) {
