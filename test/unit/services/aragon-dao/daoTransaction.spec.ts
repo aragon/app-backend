@@ -8,7 +8,7 @@ import { BlockchainLogCrawler } from '@modules/crawlers'
 import ProxyWeb3Provider from '@modules/proxyProvider'
 import { ProxyToken } from '@modules/proxyToken'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
-import { DaoTransactions as DaoTransactionsService } from '@services/aragon-dao/daoTransactions'
+import { DaoTransactions as DaoTransactionsService, SafeCrawlStoppedError } from '@services/aragon-dao/daoTransactions'
 import {
   EnumQueueName,
   IDaoTransferLogs,
@@ -1267,6 +1267,97 @@ describe('AragonDao: registered Safe transfers', () => {
     expect(settings[2].events[0].topic).to.equal(id('SafeReceived(address,uint256)'))
   })
 
+  describe('transfer sync stamp', () => {
+    const syncedAt = async () =>
+      (await Models.SafeAccount.findOne({ id: `${network}-${safeAddress}` }).lean())?.transfersSyncedAt ?? null
+
+    it('stamps a Safe when every crawler reaches the head', async () => {
+      await register()
+      const before = Date.now()
+
+      await DaoTransactionsService.start(params)
+
+      expect((await syncedAt())?.getTime()).to.be.within(before, Date.now())
+    })
+
+    describe('a crawl that stopped short', () => {
+      const stopSecondCrawler = () =>
+        crawl.onSecondCall().callsFake(async function (this: BlockchainLogCrawler) {
+          this.crawlSetting.shutdown = true
+          this.crawlSetting.nbError = 1
+          return []
+        })
+
+      it('does not stamp the Safe and fails the job, naming the crawler, so the queue retries it', async () => {
+        await register()
+        stopSecondCrawler()
+
+        const error = await DaoTransactionsService.start(params).then(
+          () => null,
+          caught => caught,
+        )
+
+        expect(error).to.be.instanceOf(SafeCrawlStoppedError)
+        expect(error.stopped).to.deep.equal([
+          { logService: ConfigIndexerHelper.builders.tokenWithdraw(network, safeAddress), errors: 1 },
+        ])
+        expect(await syncedAt()).to.be.null
+        // A stop is an expected, retried outcome: a warning, not an error report.
+        expect((logger.warn as sinon.SinonStub).calledWith('Safe transfer crawl stopped short')).to.be.true
+        expect((logger.error as sinon.SinonStub).calledWith('Error start DaoTransactions')).to.be.false
+      })
+
+      it('fails the job of a Safe whose crawl threw, so the queue retries it', async () => {
+        await register()
+        crawl.rejects(new Error('database down'))
+
+        await expect(DaoTransactionsService.start(params)).to.be.rejectedWith('database down')
+
+        expect((logger.error as sinon.SinonStub).calledWith('Error start DaoTransactions')).to.be.true
+      })
+
+      it('keeps swallowing the failures of a DAO job, as before', async () => {
+        await register()
+        await Models.Dao.create({
+          address: safeAddress,
+          network,
+          blockNumber: 42,
+          transactionHash: '0xdao',
+          creatorAddress: sender,
+        })
+        stopSecondCrawler()
+        await DaoTransactionsService.start(params)
+
+        crawl.rejects(new Error('database down'))
+        await DaoTransactionsService.start(params)
+      })
+    })
+
+    it('does not stamp a Safe whose crawl was skipped', async () => {
+      await Models.SafeAccount.track(network, safeAddress)
+
+      await DaoTransactionsService.start(params)
+
+      expect(crawl.notCalled).to.be.true
+      expect(await syncedAt()).to.be.null
+    })
+
+    it('does not stamp the Safe row of an address that is also a DAO', async () => {
+      await register()
+      await Models.Dao.create({
+        address: safeAddress,
+        network,
+        blockNumber: 42,
+        transactionHash: '0xdao',
+        creatorAddress: sender,
+      })
+
+      await DaoTransactionsService.start(params)
+
+      expect(await syncedAt()).to.be.null
+    })
+  })
+
   it('crawls only token transfers for a zkSync Safe', async () => {
     await register(NetworksEnum.zksyncMainnet)
     await DaoTransactionsService.start({ ...params, network: NetworksEnum.zksyncMainnet })
@@ -1420,11 +1511,11 @@ describe('AragonDao: registered Safe transfers', () => {
     await reset
   })
 
-  it('logs a failure without a reset and finishes the job', async () => {
+  it('logs a failure without a reset and hands it to the queue retry', async () => {
     await register()
     crawl.rejects(new Error('crawl failed'))
 
-    await DaoTransactionsService.start(params)
+    await expect(DaoTransactionsService.start(params)).to.be.rejectedWith('crawl failed')
 
     expect((logger.error as sinon.SinonStub).calledOnceWith('Error start DaoTransactions' as any)).to.be.true
   })

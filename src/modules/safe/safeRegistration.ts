@@ -1,0 +1,266 @@
+/**
+ * Registering a Safe for tracking: the admin path, and the workspace path a public endpoint exposes.
+ *
+ * A registered Safe gets what a DAO gets - owners, its Safe transactions, transfers and assets - so a
+ * registration costs a full-depth Safe history backfill and a transfer crawl from its creation block.
+ * The admin path is trusted and always re-queues the first sync. The workspace path is not: it is
+ * idempotent, registers each Safe once however many workspaces ask, honours an admin removal, and
+ * is capped per hour across every caller so it cannot drain the shared Safe API budget.
+ *
+ * The workspace path also repairs. A first sync can fail after it was queued - the job is dropped
+ * after its retries, a crawler stops on an error, the creation block cannot be found, a backfill
+ * stops past its first page - and nothing else retries it. So an open that finds a tracked Safe with
+ * no transfer sync stamp or no completed backfill queues the first sync again in repair mode, at most
+ * once a day per Safe.
+ */
+
+import config from '@config'
+import { Models } from '@dbModels'
+import RabbitMQHelper from '@helpers/rabbitMQ'
+import logger from '@logger'
+import SafeReadRequestModule from '@modules/safe/safeReadRequest'
+import {
+  EnumQueueName,
+  getSafeShortName,
+  type HexAddress,
+  ISafeErrorCode,
+  ISafeReadKind,
+  type ISafeRegistrationResult,
+  ISafeRegistrationStatus,
+  type NetworksEnum,
+} from '@types'
+import { mapLimit } from 'async'
+
+const llo = logger.logMeta.bind(null, { service: 'module:SafeRegistration' })
+
+const HOUR_MS = 60 * 60 * 1000
+/** Safe checks in flight per request. Each is a gateway round trip with chain reads behind it. */
+const CHECK_CONCURRENCY = 4
+
+type SafeRef = { network: NetworksEnum; address: HexAddress }
+/** A tracked Safe whose first sync did not finish; `backfill` when no history backfill completed. */
+type RepairCandidate = { account: SafeRef; backfill: boolean; lastSeenAt: Date | null }
+
+const SafeRegistrationModule = {
+  /**
+   * The admin registration. Throws for a non-Safe or a chain with no Safe service before anything is
+   * written, and re-queues the first sync even for a tracked Safe, which is how an admin repairs one
+   * whose first sync never ran.
+   */
+  async register({ network, address }: SafeRef): Promise<void> {
+    await SafeRegistrationModule._checkSafe({ network, address }, Date.now())
+    await Models.SafeAccount.track(network, address)
+    await SafeRegistrationModule._queueStart({ network, address })
+  },
+
+  /**
+   * The workspace registration, for checksummed and de-duplicated accounts. Answers one result per
+   * account in the order given and never throws for one account's failure: a caller asks again on
+   * its next open, so each failure is an answer it can act on.
+   */
+  async ensure(accounts: SafeRef[]): Promise<ISafeRegistrationResult[]> {
+    if (!accounts.length) return []
+    const now = Date.now()
+    const ids = accounts.map(({ network, address }) => Models.SafeAccount.buildId(network, address))
+
+    const [daos, rows] = await Promise.all([
+      Models.Dao.find(
+        { $or: accounts.map(({ network, address }) => ({ network, address })) },
+        { network: 1, address: 1 },
+      )
+        .lean()
+        .then(found => new Set(found.map(dao => Models.SafeAccount.buildId(dao.network, dao.address)))),
+      Models.SafeAccount.find(
+        { id: { $in: ids } },
+        { id: 1, tracked: 1, blocked: 1, transfersSyncedAt: 1, historyBackfilledAt: 1, lastSeenAt: 1 },
+      )
+        .lean()
+        .then(found => new Map(found.map(row => [row.id, row]))),
+    ])
+
+    const tracked: string[] = []
+    const unsynced: RepairCandidate[] = []
+    // Read once, and only if some account gets that far: with the hour spent, answer `deferred` before
+    // a Safe check, so a full cap costs no gateway read per account.
+    let capSpent: Promise<boolean> | null = null
+    const isCapSpent = () => (capSpent ??= SafeRegistrationModule._isCapSpent(now))
+    const results = await mapLimit<SafeRef, ISafeRegistrationResult>(
+      accounts,
+      CHECK_CONCURRENCY,
+      async (account: SafeRef) => {
+        const id = Models.SafeAccount.buildId(account.network, account.address)
+        const row = rows.get(id)
+        if (daos.has(id)) return { ...account, status: ISafeRegistrationStatus.dao }
+        if (row?.tracked) {
+          if (Models.SafeAccount.isSynced(row)) tracked.push(id)
+          else unsynced.push({ account, backfill: !row.historyBackfilledAt, lastSeenAt: row.lastSeenAt })
+          return { ...account, status: ISafeRegistrationStatus.tracked }
+        }
+        if (row?.blocked) return { ...account, status: ISafeRegistrationStatus.unsupported }
+        if (!getSafeShortName(account.network)) {
+          return {
+            ...account,
+            status: ISafeRegistrationStatus.unsupported,
+            error: { code: ISafeErrorCode.unsupportedChain },
+          }
+        }
+
+        try {
+          if (await isCapSpent()) return SafeRegistrationModule._deferred(account, now)
+          return await SafeRegistrationModule._claim(account, now)
+        } catch (error) {
+          logger.warn('Unable to register a Safe for a workspace', llo({ ...account, error }))
+          return { ...account, status: ISafeRegistrationStatus.unavailable }
+        }
+      },
+    )
+
+    await SafeRegistrationModule._repair(unsynced, now)
+    try {
+      await Models.SafeAccount.touch(tracked, new Date(now))
+    } catch (error) {
+      logger.warn('Unable to mark workspace Safes as seen', llo({ count: tracked.length, error }))
+    }
+
+    return results
+  },
+
+  /**
+   * Queue the first sync again for tracked Safes whose transfers never reached the head or whose
+   * backfill never completed. The claim marks each as seen, so it runs at most once a day per Safe and
+   * once across concurrent opens. A repair that will backfill spends Safe API budget, so it takes a
+   * slot of the hourly cap first; with none left it waits for a later open, its day not spent.
+   */
+  async _repair(candidates: RepairCandidate[], now: number): Promise<void> {
+    for (const { account, backfill, lastSeenAt } of candidates) {
+      if (lastSeenAt && now - lastSeenAt.getTime() < Models.SafeAccount.SEEN_INTERVAL_MS) continue
+      const id = Models.SafeAccount.buildId(account.network, account.address)
+      const claimedAt = new Date(now)
+      let slot: string | null = null
+      let claimed = false
+      try {
+        if (backfill) {
+          slot = await SafeRegistrationModule._takeSlot(now)
+          if (!slot) continue
+        }
+        claimed = await Models.SafeAccount.claimRepair(id, claimedAt)
+        if (!claimed) {
+          await SafeRegistrationModule._refund(slot)
+          continue
+        }
+        await SafeRegistrationModule._queueStart(account, true)
+        logger.info('Repair of an unsynced Safe queued by a workspace', llo({ ...account, backfill }))
+      } catch (error) {
+        logger.warn('Unable to queue the repair of an unsynced Safe', llo({ ...account, error }))
+        await SafeRegistrationModule._refund(slot).catch(() => undefined)
+        // A claim kept without its job would hold the next repair back for a day.
+        if (claimed) {
+          await Models.SafeAccount.releaseRepair(id, claimedAt, lastSeenAt).catch(releaseError =>
+            logger.warn('Unable to release the repair claim of an unsynced Safe', llo({ ...account, releaseError })),
+          )
+        }
+      }
+    }
+  },
+
+  /** One slot of the hourly cap, for a sync that will spend Safe API budget. Null once the cap is reached. */
+  async _takeSlot(now: number): Promise<string | null> {
+    const budgetId = Models.SafeCache.registrationBudgetId(now)
+    const granted = await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR, now)
+    return granted ? budgetId : null
+  },
+
+  /** Whether this hour's cap has no slot left. A hint: `_takeSlot` still decides. */
+  async _isCapSpent(now: number): Promise<boolean> {
+    const budgetId = Models.SafeCache.registrationBudgetId(now)
+    return await Models.SafeCache.isBudgetSpent(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR)
+  },
+
+  /** Past the cap: ask again once the hour rolls over. */
+  _deferred(account: SafeRef, now: number): ISafeRegistrationResult {
+    logger.warn('Workspace Safe registration cap reached for this hour', llo({ ...account }))
+    return {
+      ...account,
+      status: ISafeRegistrationStatus.deferred,
+      retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
+    }
+  },
+
+  async _refund(slot: string | null): Promise<void> {
+    if (slot) await Models.SafeCache.refundBudget(slot)
+  },
+
+  /**
+   * Check, take a slot of the hourly cap, claim, queue - each step undone if a later one fails.
+   *
+   * Every Safe takes the same path, a DAO's Safe included: being a DAO's Safe is decided from rows
+   * anyone can create by installing a DAO, so it vouches for nothing. The first sync is queued in
+   * repair mode, which backfills only when no backfill completed - so a Safe whose history its DAO
+   * association already backfilled crawls its transfers without spending Safe API budget again.
+   */
+  async _claim(account: SafeRef, now: number): Promise<ISafeRegistrationResult> {
+    const { network, address } = account
+    try {
+      await SafeRegistrationModule._checkSafe(account, now)
+    } catch (error) {
+      const safeError = SafeReadRequestModule.getError(error)
+      if (!safeError) throw error
+      const unsupported = [ISafeErrorCode.notFound, ISafeErrorCode.unsupportedChain].includes(safeError.code)
+      return {
+        ...account,
+        status: unsupported ? ISafeRegistrationStatus.unsupported : ISafeRegistrationStatus.unavailable,
+        error: { code: safeError.code },
+        ...(safeError.retryAfter != null && { retryAfter: safeError.retryAfter }),
+      }
+    }
+
+    // The cap can fill between the read in `ensure` and here; the charge decides.
+    const slot = await SafeRegistrationModule._takeSlot(now)
+    if (!slot) return SafeRegistrationModule._deferred(account, now)
+    const refund = () => SafeRegistrationModule._refund(slot)
+
+    if (!(await Models.SafeAccount.claim(network, address, new Date(now)))) {
+      // Another request registered it first, or an admin removed it meanwhile. No sync of ours runs.
+      await refund()
+      const row = await Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(network, address) }).lean()
+      return {
+        ...account,
+        status: row?.tracked ? ISafeRegistrationStatus.tracked : ISafeRegistrationStatus.unsupported,
+      }
+    }
+
+    try {
+      await SafeRegistrationModule._queueStart(account, true)
+    } catch (error) {
+      // A tracked Safe whose first sync never runs would answer `tracked` forever, so hand it back.
+      logger.warn('Unable to queue the first sync of a workspace Safe', llo({ network, address, error }))
+      await Models.SafeAccount.release(network, address)
+      await refund()
+      return {
+        ...account,
+        status: ISafeRegistrationStatus.unavailable,
+        error: { code: ISafeErrorCode.connectionError },
+      }
+    }
+
+    logger.info('Safe registered by a workspace', llo({ network, address }))
+    return { ...account, status: ISafeRegistrationStatus.registered }
+  },
+
+  /** Owners and threshold from chain through the gateway. Costs no Safe API budget. */
+  async _checkSafe({ network, address }: SafeRef, now: number): Promise<void> {
+    await SafeReadRequestModule.send({ sentAt: now, network, address, kind: ISafeReadKind.info })
+  },
+
+  async _queueStart({ network, address }: SafeRef, repair = false): Promise<void> {
+    await RabbitMQHelper.sendMessage(
+      EnumQueueName.safeTrack,
+      repair
+        ? { id: `safe-track-${network}-${address}-repair`, params: { network, address, repair: true } }
+        : { id: `safe-track-${network}-${address}`, params: { network, address } },
+      { throwOnError: true },
+    )
+  },
+}
+
+export default SafeRegistrationModule

@@ -19,10 +19,18 @@ const SafeAdminRouter = {
     ctx.body = await SafeAdminController.remove(formattedValues)
   },
 
+  status: async function (ctx: RouterContext) {
+    const params = { address: ctx.params.address, network: ctx.params.network }
+    const formattedValues = await ValidationSchema.validateParams(GenericSchema.defaultParams, params)
+
+    ctx.body = await SafeAdminController.status(formattedValues)
+  },
+
   router(): Router {
     const router = new Router()
     const authedAdmin = AuthMiddleware.authAssertAdmin()
 
+    router.get('/:network/:address', authedAdmin, SafeAdminRouter.status)
     router.post('/:network/:address', authedAdmin, SafeAdminRouter.add)
     router.delete('/:network/:address', authedAdmin, SafeAdminRouter.remove)
 

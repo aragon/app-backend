@@ -95,6 +95,11 @@ export default class SafeCache extends Model {
     return `safe|budget|global|${this.hourBucket(now)}`
   }
 
+  /** The hourly count of Safes workspaces registered. A separate bucket: it limits registrations, not upstream calls. */
+  static registrationBudgetId(now: number): string {
+    return `safe|budget|registration|${this.hourBucket(now)}`
+  }
+
   /**
    * Add one upstream call to the current hour, charged only while the bucket is below the limit.
    *
@@ -107,10 +112,7 @@ export default class SafeCache extends Model {
    * conditional matches nothing and the `id`-unique upsert collides, which is caught as a refusal.
    */
   static async consumeBudget(id: string, limit: number, now: number): Promise<boolean> {
-    if (limit < 1) return false
-
-    const current = await this.findOne({ id }, { count: 1 })
-    if (current && current.count >= limit) return false
+    if (await this.isBudgetSpent(id, limit)) return false
 
     const purgeAt = new Date(now + 2 * 60 * 60 * 1000)
     try {
@@ -128,6 +130,16 @@ export default class SafeCache extends Model {
 
       throw error
     }
+  }
+
+  /**
+   * Whether the bucket has nothing left: a zero limit, or a count at the limit. One read, no write. A
+   * hint only - a caller that finds room must still charge through `consumeBudget`, which decides.
+   */
+  static async isBudgetSpent(id: string, limit: number): Promise<boolean> {
+    if (limit < 1) return true
+    const current = await this.findOne({ id }, { count: 1 }).lean()
+    return current != null && current.count >= limit
   }
 
   /**

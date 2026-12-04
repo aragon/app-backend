@@ -141,8 +141,14 @@ class BlockchainLogCrawler {
       }
 
       let currentBlock = await Web3Helper.getBlockNumber(this.crawlSetting.filter.fromBlock, this.crawlParams.network)
-      let latestBlock = await Web3Helper.getBlockNumber(this.crawlSetting.filter.toBlock, this.crawlParams.network)
-      latestBlock = this.getOffsetToBlockNumber(latestBlock)
+      const head = await Web3Helper.getBlockNumber(this.crawlSetting.filter.toBlock, this.crawlParams.network)
+      // `getBlockNumber` answers -1 once its retries fail. The loop below would then read no range and the
+      // run would end as if caught up, so it stops instead, as on a range it could not read.
+      if (!(currentBlock >= 0 && head >= 0)) {
+        this.stopOnUnreadableBounds(currentBlock, head)
+        return []
+      }
+      const latestBlock = this.getOffsetToBlockNumber(head)
 
       const rawLogs: IFormattedLog[] = []
       let allLogs: Log[] = []
@@ -361,16 +367,43 @@ class BlockchainLogCrawler {
 
         const error = failedResponses[0].error
         await this.handleErrors(error)
-        this.crawlSetting.shutdown = true
+        this.stopOnFailedRange(currentBlock, toBlock, error)
         break
       } catch (error) {
         await this.handleErrors(error)
-        this.crawlSetting.shutdown = true
+        this.stopOnFailedRange(currentBlock, toBlock, error)
         break
       }
     }
 
     return { logs: allLogs, toBlock }
+  }
+
+  /**
+   * End this run on a range that could not be read. The next run resumes from the last saved block. Logged
+   * here because `handleErrors` reports only errors it does not recognise: a network or RPC failure would
+   * otherwise stop the crawler without a trace.
+   */
+  stopOnFailedRange(fromBlock: number, toBlock: number, error: unknown) {
+    this.crawlSetting.shutdown = true
+    logger.warn(
+      'Crawler stopped on a range it could not read, the next run resumes from the last saved block',
+      llo({
+        ...this.parseCrawlerInfoLog(),
+        fromBlock,
+        toBlock,
+        error: error instanceof Error ? error.message : error,
+      }),
+    )
+  }
+
+  /** End this run when its start or end block could not be read: no range can be crawled. */
+  stopOnUnreadableBounds(fromBlock: number, toBlock: number) {
+    this.crawlSetting.shutdown = true
+    logger.warn(
+      'Crawler stopped on a block range it could not resolve, the next run resumes from the last saved block',
+      llo({ ...this.parseCrawlerInfoLog(), fromBlock, toBlock }),
+    )
   }
 
   async getLogsWithoutTopics(currentBlock: number, latestBlock: number) {

@@ -1,10 +1,10 @@
 /**
- * Per-Safe sync state: when the queue and the history were last pulled into the store, and whether an
- * admin registered the Safe for tracking.
+ * Per-Safe sync state: when the queue, the history and the transfers were last pulled into the store,
+ * and whether the Safe is registered for tracking - by an admin, or by a workspace that holds it.
  */
 
 import { index, modelOptions, prop } from '@typegoose/typegoose'
-import { type HexAddress, ICollectionNames, NetworksEnum } from '@types'
+import { type HexAddress, ICollectionNames, ISafeAccountSource, NetworksEnum } from '@types'
 import { Model } from 'mongoose'
 
 const customName = ICollectionNames.SafeAccount
@@ -44,9 +44,33 @@ export default class SafeAccount extends Model {
   @prop({ type: () => Boolean, default: null })
   public queueComplete!: boolean | null
 
-  /** True only for a Safe an admin registered. */
+  /** True only for a registered Safe: by an admin, or by a workspace that holds it. */
   @prop({ type: () => Boolean, default: false })
   public tracked!: boolean
+
+  /** Who registered the Safe. Null on a row registered before this was recorded, which reads as admin. */
+  @prop({ type: () => String, default: null })
+  public source!: ISafeAccountSource | null
+
+  /** An admin removed the Safe. A workspace cannot register it again; only an admin add clears it. */
+  @prop({ type: () => Boolean, default: false })
+  public blocked!: boolean
+
+  /** When a workspace last asked for the Safe, moved forward at most once a day. */
+  @prop({ type: () => Date, default: null })
+  public lastSeenAt!: Date | null
+
+  /** When a transfer crawl last reached the chain head with no crawler stopped by an error. Null before the first. */
+  @prop({ type: () => Date, default: null })
+  public transfersSyncedAt!: Date | null
+
+  /**
+   * When a full-depth history backfill last read every page it asked for. Unlike `historyFetchedAt`,
+   * which any page-zero poll moves, this says the stored history - and the native withdraws built
+   * from it - reaches as deep as a backfill goes. Null before the first.
+   */
+  @prop({ type: () => Date, default: null })
+  public historyBackfilledAt!: Date | null
 
   /** Where the transfer crawl starts: the Safe's creation block. */
   @prop({ type: () => Number, default: null })
@@ -79,20 +103,121 @@ export default class SafeAccount extends Model {
     )
   }
 
+  /** An admin registration: always applies, and lifts an earlier admin removal. */
   static async track(network: NetworksEnum, safeAddress: HexAddress) {
     return this.findOneAndUpdate(
       { id: this.buildId(network, safeAddress) },
-      { $set: { tracked: true }, $setOnInsert: { network, safeAddress } },
+      {
+        $set: { tracked: true, blocked: false, source: ISafeAccountSource.admin },
+        $setOnInsert: { network, safeAddress },
+      },
       { upsert: true, returnDocument: 'after' },
     ).lean()
   }
 
+  /** An admin removal. It sticks: a workspace cannot register the Safe again until an admin adds it. */
   static async untrack(network: NetworksEnum, safeAddress: HexAddress): Promise<boolean> {
     const result = await this.updateOne(
       { id: this.buildId(network, safeAddress), tracked: true },
-      { $set: { tracked: false } },
+      { $set: { tracked: false, blocked: true } },
     )
     return result.matchedCount > 0
+  }
+
+  /**
+   * A workspace registration. True only for the one caller that turned the Safe from untracked to
+   * tracked, so concurrent requests queue a single first sync between them. False for a Safe already
+   * tracked or blocked: the filter misses an existing row, the upsert collides with its unique `id`,
+   * and the collision is that answer.
+   */
+  static async claim(network: NetworksEnum, safeAddress: HexAddress, now: Date): Promise<boolean> {
+    try {
+      const row = await this.findOneAndUpdate(
+        { id: this.buildId(network, safeAddress), tracked: { $ne: true }, blocked: { $ne: true } },
+        {
+          $set: { tracked: true, source: ISafeAccountSource.workspace, lastSeenAt: now },
+          $setOnInsert: { network, safeAddress },
+        },
+        { upsert: true, returnDocument: 'after' },
+      ).lean()
+      return row != null
+    } catch (error) {
+      if (error != null && typeof error === 'object' && 'code' in error && error.code === 11000) return false
+      throw error
+    }
+  }
+
+  /** Undo a workspace claim whose first sync could not be queued. An admin registration made since is kept. */
+  static async release(network: NetworksEnum, safeAddress: HexAddress) {
+    return await this.updateOne(
+      { id: this.buildId(network, safeAddress), tracked: true, source: ISafeAccountSource.workspace },
+      { $set: { tracked: false } },
+    )
+  }
+
+  /** How often a workspace open may write `lastSeenAt`, and so how often it may repair an unsynced Safe. */
+  static readonly SEEN_INTERVAL_MS = 24 * 60 * 60 * 1000
+
+  static _seenDue(now: Date) {
+    return { $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: new Date(now.getTime() - this.SEEN_INTERVAL_MS) } }] }
+  }
+
+  /** Mark tracked Safes as asked for by a workspace, at most once a day each so an open costs no write. */
+  static async touch(ids: string[], now: Date) {
+    if (!ids.length) return
+    return await this.updateMany(
+      { id: { $in: ids }, tracked: true, ...this._seenDue(now) },
+      { $set: { lastSeenAt: now } },
+    )
+  }
+
+  /**
+   * Mark a tracked Safe whose first sync did not finish - no transfer sync stamp, or no completed
+   * backfill - as seen, and true when that is due, so this caller may queue a repair. At most once a
+   * day, and one caller of several.
+   */
+  static async claimRepair(id: string, now: Date): Promise<boolean> {
+    const result = await this.updateOne(
+      {
+        id,
+        tracked: true,
+        $and: [{ $or: [{ transfersSyncedAt: null }, { historyBackfilledAt: null }] }, this._seenDue(now)],
+      },
+      { $set: { lastSeenAt: now } },
+    )
+    return result.modifiedCount > 0
+  }
+
+  /**
+   * Undo a repair claim whose job could not be queued, so the next open may repair again: puts back the
+   * `lastSeenAt` the claim replaced. Only while the claim's own stamp is still there, so a later write wins.
+   */
+  static async releaseRepair(id: string, claimedAt: Date, previous: Date | null) {
+    return await this.updateOne({ id, lastSeenAt: claimedAt }, { $set: { lastSeenAt: previous } })
+  }
+
+  /** Synced: transfers crawled to the head and history backfilled to its full depth. */
+  static isSynced(row: Pick<SafeAccount, 'transfersSyncedAt' | 'historyBackfilledAt'>): boolean {
+    return row.transfersSyncedAt != null && row.historyBackfilledAt != null
+  }
+
+  /** A full-depth backfill read every page it asked for. Only moves forward. */
+  static async markHistoryBackfilled(id: string, at: Date) {
+    return await this.updateOne(
+      { id, $or: [{ historyBackfilledAt: null }, { historyBackfilledAt: { $lt: at } }] },
+      { $set: { historyBackfilledAt: at } },
+    )
+  }
+
+  /** A transfer crawl reached the chain head cleanly. Only moves forward. */
+  static async markTransfersSynced(network: NetworksEnum, safeAddress: HexAddress, at: Date) {
+    return await this.updateOne(
+      {
+        id: this.buildId(network, safeAddress),
+        $or: [{ transfersSyncedAt: null }, { transfersSyncedAt: { $lt: at } }],
+      },
+      { $set: { transfersSyncedAt: at } },
+    )
   }
 
   static async findTracked(network: NetworksEnum, safeAddress: HexAddress) {
