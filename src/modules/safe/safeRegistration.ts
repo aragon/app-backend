@@ -85,7 +85,15 @@ const SafeRegistrationModule = {
         .then(found => new Set(found.map(dao => Models.SafeAccount.buildId(dao.network, dao.address)))),
       Models.SafeAccount.find(
         { id: { $in: ids } },
-        { id: 1, tracked: 1, blocked: 1, transfersSyncedAt: 1, historyBackfilledAt: 1, lastSeenAt: 1 },
+        {
+          id: 1,
+          tracked: 1,
+          blocked: 1,
+          transfersSyncedAt: 1,
+          assetsSyncedAt: 1,
+          historyBackfilledAt: 1,
+          lastSeenAt: 1,
+        },
       )
         .lean()
         .then(found => new Map(found.map(row => [row.id, row]))),
@@ -107,7 +115,7 @@ const SafeRegistrationModule = {
         const row = rows.get(id)
         if (daos.has(id)) return { ...account, status: ISafeRegistrationStatus.dao }
         if (row?.tracked) {
-          if (Models.SafeAccount.isSynced(row)) tracked.push(id)
+          if (Models.SafeAccount.isFullySynced(row)) tracked.push(id)
           else unsynced.push({ account, backfill: !row.historyBackfilledAt, lastSeenAt: row.lastSeenAt })
           return { ...account, status: ISafeRegistrationStatus.tracked }
         }
@@ -153,8 +161,8 @@ const SafeRegistrationModule = {
   },
 
   /**
-   * Queue the first sync again for tracked Safes whose transfers never reached the head or whose
-   * backfill never completed. The claim marks each as seen, so it runs at most once a day per Safe and
+   * Queue the first sync again for tracked Safes whose transfers never reached the head, whose balances
+   * were never all stored, or whose backfill never completed. The claim marks each as seen, so it runs at most once a day per Safe and
    * once across concurrent opens. A repair that will backfill spends Safe API budget, so it takes a
    * slot of the hourly cap first; with none left it waits for a later open, its day not spent. It
    * takes none of the caller's limit: it only re-queues a Safe registered before, which no caller can

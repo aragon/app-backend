@@ -58,9 +58,10 @@ describe('Module: SafeRegistration', () => {
     (await SafeRegistrationMetrics.deferred.get()).values.find(value => value.labels.limit === limit)?.value ?? 0
   const row = (address: HexAddress = SAFE) =>
     Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(NETWORK, address) }).lean()
-  /** Both sync stamps, as a complete first sync leaves them. */
+  /** Every sync stamp, as a complete first sync leaves them. */
   const markSyncedFor = async (address: HexAddress) => {
     await Models.SafeAccount.markTransfersSynced(NETWORK, address, new Date(NOW))
+    await Models.SafeAccount.markAssetsSynced(NETWORK, address, new Date(NOW))
     await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, address), new Date(NOW))
   }
   const markSynced = () => markSyncedFor(SAFE)
@@ -233,6 +234,19 @@ describe('Module: SafeRegistration', () => {
 
       await ensure([{ network: NETWORK, address: SAFE }])
 
+      expect(repairs()).to.have.length(1)
+      expect(await capUsed()).to.equal(0)
+    })
+
+    it('repairs a Safe whose balances were never all stored, without a slot of the cap', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      const [result] = await ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.tracked)
       expect(repairs()).to.have.length(1)
       expect(await capUsed()).to.equal(0)
     })

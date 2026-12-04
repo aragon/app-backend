@@ -15,6 +15,7 @@ import { ProxyToken } from '@modules/proxyToken'
 import { DaoMetrics } from '@services/aragon-dao/daoMetrics'
 import { type HexAddress, ITokenType, ITransactionType, type NetworksEnum, SpamSource } from '@types'
 import { formatUnits } from 'ethers'
+import type { ClientSession } from 'mongoose'
 
 const llo = logger.logMeta.bind(null, { service: 'service:dao:DaoAssets' })
 
@@ -37,6 +38,20 @@ export const DaoAssets = {
   },
 
   /**
+   * Runs one Asset write in a transaction and throws unless it committed. `DbTx.safeCommit` logs an aborted
+   * commit and resolves, and `executeTxFn` resolves with the existing row on a duplicate key: either way the
+   * write is gone while the caller would count the balance as stored.
+   */
+  _commitAssetWrite: async (write: (session: ClientSession) => Promise<void>) => {
+    const committed = await DbTx.executeTxFn(async ({ session }: { session: ClientSession }) => {
+      await write(session)
+      await session.commitTransaction()
+      return true
+    })
+    if (committed !== true) throw new Error('Asset write did not commit')
+  },
+
+  /**
    * Upserts a single Asset row (find → update/create → commit) from an authoritative balance.
    * Every write path funnels through here via `_applyTokenBalance`.
    */
@@ -55,7 +70,9 @@ export const DaoAssets = {
     token: any
     label: string
   }) => {
-    await DbTx.executeTxFn(async ({ session }) => {
+    let logDb: any = null
+    let updated = false
+    await DaoAssets._commitAssetWrite(async session => {
       const existingAssetDb = await Models.Asset.findExistingLog({ daoAddress, tokenAddress, network }, { session })
 
       const rawData: Partial<Asset> = {
@@ -66,13 +83,12 @@ export const DaoAssets = {
         amountUsd: Web3Utils.convertBalanceToUsd(amount, token?.priceUsd || '0', token?.decimals || 0),
       }
 
-      const logDb = existingAssetDb
+      updated = !!existingAssetDb
+      logDb = existingAssetDb
         ? await existingAssetDb.update(rawData, { session })
         : await Models.Asset.create(rawData, { session } as any)
-
-      await DbTx.safeCommit(session)
-      logger.verbose(existingAssetDb ? `Update ${label}` : `New ${label}`, llo({ logId: logDb?.id }))
     })
+    logger.verbose(updated ? `Update ${label}` : `New ${label}`, llo({ logId: logDb?.id }))
   },
 
   /**
@@ -81,6 +97,12 @@ export const DaoAssets = {
    * bulk `assets()` rescan for every known token. Reads the token's live on-chain balance
    * (direct `balanceOf` at latest) and upserts just that Asset row, or removes it once the
    * balance reaches a confirmed zero.
+   *
+   * Resolves `true` once the token is settled: its balance stored, or its row removed because the
+   * token is confirmed out of the balances (spam, non-fungible). `false` whenever that is not known -
+   * a read or a write failed, the token could not be judged, its balance could not be read while it
+   * stays in, or the holder is no longer a DAO or a tracked Safe - and the stored row, kept as it was,
+   * may be stale or missing. Nothing retries that here, so a caller that needs every balance acts on it.
    */
   syncToken: async ({
     daoAddress,
@@ -92,10 +114,11 @@ export const DaoAssets = {
     tokenAddress: HexAddress
     network: NetworksEnum
     skipMetrics?: boolean
-  }) => {
+  }): Promise<boolean> => {
     try {
       const dao = Web3Utils.parseAddress(daoAddress) || daoAddress
-      if (!(await DaoOrSafe.isDaoOrSafe(network, dao))) return
+      // Skipped, not stored: a Safe untracked mid-rescan must not count as having its balances.
+      if (!(await DaoOrSafe.isDaoOrSafe(network, dao))) return false
       const token = Web3Utils.parseAddress(tokenAddress) || tokenAddress
 
       if (TokenUtils.isNativeTokenAlias(token, network)) {
@@ -110,22 +133,29 @@ export const DaoAssets = {
           amount: '0',
           token: null,
         })
-        await DaoAssets.syncNative({ daoAddress: dao, network, skipMetrics })
-        return
+        return await DaoAssets.syncNative({ daoAddress: dao, network, skipMetrics })
       }
 
-      const isSyncableToken = await TokenUtils.isTokenSyncable(token, network)
-      if (!isSyncableToken) {
+      const syncability = await TokenUtils.tokenSyncability(token, network)
+      // A failed lookup is not a spam verdict: keep the row as it is rather than drop a real balance.
+      if (syncability === 'unknown') {
+        logger.warn(
+          'syncToken skipped: token could not be judged',
+          llo({ daoAddress: dao, tokenAddress: token, network }),
+        )
+        return false
+      }
+      if (syncability === 'excluded') {
         logger.warn('Skip Token Asset: Marked as spam', llo({ tokenAddress: token }))
         await DaoAssets._applyTokenBalance({ daoAddress: dao, tokenAddress: token, network, amount: '0', token: null })
         if (!skipMetrics) await DaoMetrics.start({ daoAddress: dao, network })
-        return
+        return true
       }
 
       const tokenDb = await ProxyToken.saveAndGetToken(token, network)
       if (!tokenDb) {
         logger.error('syncToken token not found', llo({ daoAddress: dao, tokenAddress: token, network }))
-        return
+        return false
       }
 
       if (tokenDb.type === ITokenType.ERC721 || tokenDb.type === ITokenType.ERC1155) {
@@ -135,11 +165,13 @@ export const DaoAssets = {
         )
         await DaoAssets._applyTokenBalance({ daoAddress: dao, tokenAddress: token, network, amount: '0', token: null })
         if (!skipMetrics) await DaoMetrics.start({ daoAddress: dao, network })
-        return
+        return true
       }
 
       const { balance: rawBalance, unreadable } = await Web3Helper.getERC20BalanceResult(dao, token, network)
 
+      // Settled only once marked spam and its row removed. An empty revert is not proof that `balanceOf` is
+      // missing - an overloaded RPC answers `0x` too - so a token that stays in keeps its row, unverified.
       if (unreadable) {
         const marked = await DaoAssets._handleUnreadableToken({
           daoAddress: dao,
@@ -148,26 +180,28 @@ export const DaoAssets = {
           token: tokenDb,
         })
         if (marked && !skipMetrics) await DaoMetrics.start({ daoAddress: dao, network })
-        return
+        return marked
       }
 
       if (rawBalance === null) {
         logger.warn('syncToken skipped: balance read failed', llo({ daoAddress: dao, tokenAddress: token, network }))
-        return
+        return false
       }
 
       const amount = formatUnits(rawBalance, tokenDb.decimals || 0)
       await DaoAssets._applyTokenBalance({ daoAddress: dao, tokenAddress: token, network, amount, token: tokenDb })
       if (!skipMetrics) await DaoMetrics.start({ daoAddress: dao, network })
+      return true
     } catch (error) {
       logger.error('error syncToken', llo({ daoAddress, tokenAddress, network, error }))
+      return false
     }
   },
 
   /**
    * Targeted native-balance sync. Same idea as `syncToken` but for the DAO's native coin,
    * driven by native deposit/withdraw transfers. Reads the live balance and upserts (or removes)
-   * the zero-address Asset row.
+   * the zero-address Asset row. Resolves like `syncToken`: `false` when the balance was not stored.
    */
   syncNative: async ({
     daoAddress,
@@ -177,21 +211,21 @@ export const DaoAssets = {
     daoAddress: HexAddress
     network: NetworksEnum
     skipMetrics?: boolean
-  }) => {
+  }): Promise<boolean> => {
     try {
       const dao = Web3Utils.parseAddress(daoAddress) || daoAddress
-      if (!(await DaoOrSafe.isDaoOrSafe(network, dao))) return
+      if (!(await DaoOrSafe.isDaoOrSafe(network, dao))) return false
 
       const tokenDb = await ProxyToken.saveAndGetToken(utils.zeroAddress, network)
       if (!tokenDb) {
         logger.error('syncNative token not found', llo({ daoAddress: dao, network }))
-        return
+        return false
       }
 
       const rawBalance = await Web3Helper.getNativeBalance(dao, network)
       if (rawBalance === null || rawBalance === undefined) {
         logger.warn('syncNative skipped: balance read failed', llo({ daoAddress: dao, network }))
-        return
+        return false
       }
 
       const amount = formatUnits(BigInt(rawBalance), tokenDb.decimals || 0)
@@ -203,8 +237,10 @@ export const DaoAssets = {
         token: tokenDb,
       })
       if (!skipMetrics) await DaoMetrics.start({ daoAddress: dao, network })
+      return true
     } catch (error) {
       logger.error('error syncNative', llo({ daoAddress, network, error }))
+      return false
     }
   },
 
@@ -272,13 +308,12 @@ export const DaoAssets = {
       return
     }
 
-    await DbTx.executeTxFn(async ({ session }) => {
+    await DaoAssets._commitAssetWrite(async session => {
       const existingAssetDb = await Models.Asset.findExistingLog({ daoAddress, tokenAddress, network }, { session })
       if (existingAssetDb) {
         await Models.Asset.deleteMany({ daoAddress, tokenAddress, network }, { session })
         logger.verbose('Deleted zero-balance asset', llo({ daoAddress, tokenAddress, network }))
       }
-      await DbTx.safeCommit(session)
     })
   },
 
@@ -293,55 +328,60 @@ export const DaoAssets = {
    */
   assets: async (document: Dao) => {
     try {
-      const [transferTokens, assetTokens] = await Promise.all([
-        Models.Transaction.distinct('tokenAddress', {
-          daoAddress: document.address,
-          network: document.network,
-          type: ITransactionType.erc20,
-        }),
-        Models.Asset.distinct('tokenAddress', { daoAddress: document.address, network: document.network }),
-      ])
-
-      const knownTokenAddresses = [...new Set([...transferTokens, ...assetTokens])].filter(
-        tokenAddress => tokenAddress && tokenAddress !== utils.zeroAddress,
-      )
-      const nativeAliasAddresses = knownTokenAddresses.filter(tokenAddress =>
-        TokenUtils.isNativeTokenAlias(tokenAddress, document.network),
-      )
-      const tokenAddresses = knownTokenAddresses.filter(
-        tokenAddress => !TokenUtils.isNativeTokenAlias(tokenAddress, document.network),
-      )
-
-      await Promise.all([
-        utils.processParallel(
-          tokenAddresses,
-          (tokenAddress: HexAddress) =>
-            DaoAssets.syncToken({
-              daoAddress: document.address,
-              tokenAddress,
-              network: document.network,
-              skipMetrics: true,
-            }),
-          { concurrency: 5 },
-        ),
-        utils.processParallel(
-          nativeAliasAddresses,
-          (tokenAddress: HexAddress) =>
-            DaoAssets._applyTokenBalance({
-              daoAddress: document.address,
-              tokenAddress,
-              network: document.network,
-              amount: '0',
-              token: null,
-            }),
-          { concurrency: 5 },
-        ),
-      ])
-      await DaoAssets.syncNative({ daoAddress: document.address, network: document.network, skipMetrics: true })
-
-      return { tokenAddresses }
+      return await DaoAssets.rescan({ address: document.address, network: document.network })
     } catch (error) {
       logger.error('Error DaoAssets', llo({ error, logId: document.id }))
     }
+  },
+
+  /**
+   * The rescan behind `assets`, for any holder: a DAO, or a registered Safe after its transfer crawl.
+   * `failed` lists the tokens whose balance was not stored - the zero address for the native balance -
+   * so a caller can tell a complete rescan from one to retry. Throws when the token universe or a
+   * native alias cleanup cannot be read or written.
+   */
+  rescan: async ({
+    address,
+    network,
+  }: {
+    address: HexAddress
+    network: NetworksEnum
+  }): Promise<{ tokenAddresses: HexAddress[]; failed: HexAddress[] }> => {
+    const [transferTokens, assetTokens] = await Promise.all([
+      Models.Transaction.distinct('tokenAddress', { daoAddress: address, network, type: ITransactionType.erc20 }),
+      Models.Asset.distinct('tokenAddress', { daoAddress: address, network }),
+    ])
+
+    const knownTokenAddresses: HexAddress[] = [...new Set([...transferTokens, ...assetTokens])].filter(
+      tokenAddress => tokenAddress && tokenAddress !== utils.zeroAddress,
+    )
+    const nativeAliasAddresses = knownTokenAddresses.filter(tokenAddress =>
+      TokenUtils.isNativeTokenAlias(tokenAddress, network),
+    )
+    const tokenAddresses = knownTokenAddresses.filter(
+      tokenAddress => !TokenUtils.isNativeTokenAlias(tokenAddress, network),
+    )
+
+    const [tokenResults] = await Promise.all([
+      utils.processParallel(
+        tokenAddresses,
+        async (tokenAddress: HexAddress) => ({
+          tokenAddress,
+          synced: await DaoAssets.syncToken({ daoAddress: address, tokenAddress, network, skipMetrics: true }),
+        }),
+        { concurrency: 5 },
+      ),
+      utils.processParallel(
+        nativeAliasAddresses,
+        (tokenAddress: HexAddress) =>
+          DaoAssets._applyTokenBalance({ daoAddress: address, tokenAddress, network, amount: '0', token: null }),
+        { concurrency: 5 },
+      ),
+    ])
+    const nativeSynced = await DaoAssets.syncNative({ daoAddress: address, network, skipMetrics: true })
+
+    const failed = tokenResults.filter(result => !result.synced).map(result => result.tokenAddress)
+    if (!nativeSynced) failed.push(utils.zeroAddress)
+    return { tokenAddresses, failed }
   },
 }

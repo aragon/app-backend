@@ -88,6 +88,7 @@ const SafeRegistrationMetrics = {
           for (const source of [...Object.values(ISafeAccountSource), 'unknown']) {
             const row = rows.find(candidate => (candidate.source ?? 'unknown') === source)
             this.set({ source, missing: 'transfers' }, row?.transfers ?? 0)
+            this.set({ source, missing: 'assets' }, row?.assets ?? 0)
             this.set({ source, missing: 'history' }, row?.history ?? 0)
           }
         } catch (error) {

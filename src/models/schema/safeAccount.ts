@@ -1,5 +1,5 @@
 /**
- * Per-Safe sync state: when the queue, the history and the transfers were last pulled into the store,
+ * Per-Safe sync state: when the queue, the history, the transfers and the balances were last pulled into the store,
  * and whether the Safe is registered for tracking - by an admin, or by a workspace that holds it.
  */
 
@@ -63,6 +63,14 @@ export default class SafeAccount extends Model {
   /** When a transfer crawl last reached the chain head with no crawler stopped by an error. Null before the first. */
   @prop({ type: () => Date, default: null })
   public transfersSyncedAt!: Date | null
+
+  /**
+   * When a balance rescan after a transfer crawl last stored the balance of every token the Safe's transfers name,
+   * and its native balance, with no read failing. This, not `transfersSyncedAt`, makes its assets complete: the crawl
+   * only queues balance updates, which land later, or never when a read fails. Null before the first.
+   */
+  @prop({ type: () => Date, default: null })
+  public assetsSyncedAt!: Date | null
 
   /**
    * When a full-depth history backfill last read every page it asked for. Unlike `historyFetchedAt`,
@@ -171,17 +179,22 @@ export default class SafeAccount extends Model {
     )
   }
 
+  /** A tracked Safe whose first sync did not finish misses one of these stamps. */
+  static _unsynced() {
+    return { $or: [{ transfersSyncedAt: null }, { assetsSyncedAt: null }, { historyBackfilledAt: null }] }
+  }
+
   /**
-   * Mark a tracked Safe whose first sync did not finish - no transfer sync stamp, or no completed
-   * backfill - as seen, and true when that is due, so this caller may queue a repair. At most once a
-   * day, and one caller of several.
+   * Mark a tracked Safe whose first sync did not finish - no transfer or asset sync stamp, or no
+   * completed backfill - as seen, and true when that is due, so this caller may queue a repair. At most
+   * once a day, and one caller of several.
    */
   static async claimRepair(id: string, now: Date): Promise<boolean> {
     const result = await this.updateOne(
       {
         id,
         tracked: true,
-        $and: [{ $or: [{ transfersSyncedAt: null }, { historyBackfilledAt: null }] }, this._seenDue(now)],
+        $and: [this._unsynced(), this._seenDue(now)],
       },
       { $set: { lastSeenAt: now } },
     )
@@ -196,23 +209,40 @@ export default class SafeAccount extends Model {
     return await this.updateOne({ id, lastSeenAt: claimedAt }, { $set: { lastSeenAt: previous } })
   }
 
-  /** Synced: transfers crawled to the head and history backfilled to its full depth. */
   /**
    * Tracked Safes whose first sync has not finished, by how they were registered: how many miss the
-   * transfer stamp and how many the backfill stamp. A missing field counts as missing, like a null one.
-   * A full scan of the tracked rows, small enough to run at every metrics collection.
+   * transfer stamp, the asset stamp and the backfill stamp. A missing field counts as missing, like a
+   * null one. A full scan of the tracked rows, small enough to run at every metrics collection.
    */
-  static async unsyncedCounts(): Promise<{ source: ISafeAccountSource | null; transfers: number; history: number }[]> {
+  static async unsyncedCounts(): Promise<
+    { source: ISafeAccountSource | null; transfers: number; assets: number; history: number }[]
+  > {
     const missing = (field: string) => ({ $sum: { $cond: [{ $eq: [{ $ifNull: [`$${field}`, null] }, null] }, 1, 0] } })
-    const rows: { _id: ISafeAccountSource | null; transfers: number; history: number }[] = await this.aggregate([
-      { $match: { tracked: true, $or: [{ transfersSyncedAt: null }, { historyBackfilledAt: null }] } },
-      { $group: { _id: '$source', transfers: missing('transfersSyncedAt'), history: missing('historyBackfilledAt') } },
-    ])
-    return rows.map(({ _id, transfers, history }) => ({ source: _id ?? null, transfers, history }))
+    const rows: { _id: ISafeAccountSource | null; transfers: number; assets: number; history: number }[] =
+      await this.aggregate([
+        { $match: { tracked: true, ...this._unsynced() } },
+        {
+          $group: {
+            _id: '$source',
+            transfers: missing('transfersSyncedAt'),
+            assets: missing('assetsSyncedAt'),
+            history: missing('historyBackfilledAt'),
+          },
+        },
+      ])
+    return rows.map(({ _id, transfers, assets, history }) => ({ source: _id ?? null, transfers, assets, history }))
   }
 
+  /** Synced: transfers crawled to the head and history backfilled to its full depth, so its transactions are complete. */
   static isSynced(row: Pick<SafeAccount, 'transfersSyncedAt' | 'historyBackfilledAt'>): boolean {
     return row.transfersSyncedAt != null && row.historyBackfilledAt != null
+  }
+
+  /** Every part of the first sync finished: synced, and its balances stored too. Short of this a repair is due. */
+  static isFullySynced(
+    row: Pick<SafeAccount, 'transfersSyncedAt' | 'assetsSyncedAt' | 'historyBackfilledAt'>,
+  ): boolean {
+    return SafeAccount.isSynced(row) && row.assetsSyncedAt != null
   }
 
   /** A full-depth backfill read every page it asked for. Only moves forward. */
@@ -231,6 +261,21 @@ export default class SafeAccount extends Model {
         $or: [{ transfersSyncedAt: null }, { transfersSyncedAt: { $lt: at } }],
       },
       { $set: { transfersSyncedAt: at } },
+    )
+  }
+
+  /**
+   * A balance rescan stored every balance it read. Only moves forward, and only on a Safe still tracked: one
+   * untracked mid-rescan gets no realtime balance updates, and an admin add would bring the stamp back with it.
+   */
+  static async markAssetsSynced(network: NetworksEnum, safeAddress: HexAddress, at: Date) {
+    return await this.updateOne(
+      {
+        id: this.buildId(network, safeAddress),
+        tracked: true,
+        $or: [{ assetsSyncedAt: null }, { assetsSyncedAt: { $lt: at } }],
+      },
+      { $set: { assetsSyncedAt: at } },
     )
   }
 
