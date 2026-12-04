@@ -98,6 +98,15 @@ describe('Module: SafeTracking', () => {
       expect(queues()).to.deep.equal([EnumQueueName.daoTransactions, EnumQueueName.daoAssets])
     })
 
+    it('does not backfill again a Safe whose backfill stopped at the page cap', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(), true)
+
+      await SafeTrackingModule.start({ ...params, repair: true })
+
+      expect(queues()).to.deep.equal([EnumQueueName.daoTransactions, EnumQueueName.daoAssets])
+    })
+
     for (const [state, stampHistory] of [
       ['was never stored', false],
       ['was read only by a one-page poll', true],

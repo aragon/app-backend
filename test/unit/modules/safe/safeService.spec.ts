@@ -619,6 +619,8 @@ describe('Module: safe/safeService', () => {
     const pages = config.SAFE_API.BACKFILL_HISTORY_PAGES
     const backfilled = (account: { markHistoryBackfilled: sinon.SinonStub }) =>
       account.markHistoryBackfilled.getCalls().map(call => call.args[0])
+    const truncatedFlags = (account: { markHistoryBackfilled: sinon.SinonStub }) =>
+      account.markHistoryBackfilled.getCalls().map(call => call.args[2])
 
     it('marks a full-depth backfill that reached the end of the history', async () => {
       const { service, txService, account } = loadService()
@@ -630,9 +632,10 @@ describe('Module: safe/safeService', () => {
 
       expect(txService.get.callCount).to.equal(3)
       expect(backfilled(account)).to.deep.equal([`${NETWORK}-${ADDRESS}`])
+      expect(truncatedFlags(account)).to.deep.equal([false])
     })
 
-    it('marks a full-depth backfill that read every page it may read', async () => {
+    it('marks a full-depth backfill that read every page it may read as truncated', async () => {
       const { service, txService, account } = loadService()
       txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
 
@@ -640,6 +643,19 @@ describe('Module: safe/safeService', () => {
 
       expect(txService.get.callCount).to.equal(1 + pages)
       expect(backfilled(account)).to.have.length(1)
+      expect(truncatedFlags(account)).to.deep.equal([true])
+    })
+
+    it('does not mark a backfill truncated when its last page ends the history', async () => {
+      const { service, txService, account } = loadService()
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+      // The last page a backfill may read is the last page of the history.
+      txService.get.onCall(pages).resolves(queuePage([executedTransaction('1')]))
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(txService.get.callCount).to.equal(1 + pages)
+      expect(truncatedFlags(account)).to.deep.equal([false])
     })
 
     it('does not mark a one-page poll, though it moves historyFetchedAt', async () => {
