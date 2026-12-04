@@ -34,8 +34,8 @@ Registration is not instant. The first sync has three parts, and each sets its o
 
 - the **transfer crawl** from the Safe's creation block - `transfersSyncedAt`, set when every crawler
   reaches the head without stopping on an error;
-- the **balance rescan** right after it, in the same `daoTransactions` job - `assetsSyncedAt`, set only
-  when the balance of every ERC-20 token in the Safe's transfers (and every token it has an asset row
+- the **balance rescan** right after it, in a `safe.assets` job the crawl queues once it reaches the
+  head - `assetsSyncedAt`, set only when the balance of every ERC-20 token in the Safe's transfers (and every token it has an asset row
   for), plus its native balance, is read and stored with no read failing. The crawl itself only queues
   balance updates on `daoAssets`, which a separate worker stores later, and a failed read there is
   logged and dropped; so the crawl reaching the head says nothing about the balances. A token counts as
@@ -43,15 +43,19 @@ Registration is not instant. The first sync has three parts, and each sets its o
   spam, or non-fungible) and its row removed. Anything short of that holds the stamp back and keeps the
   stored row as it was: a token lookup or a name/symbol read that failed (not a spam verdict), an empty
   `balanceOf` revert on a token not marked spam (an overloaded RPC answers `0x` too), an aborted commit,
-  or a Safe untracked mid-rescan. The stamp is only written on a Safe still tracked;
+  or a Safe untracked mid-rescan. The stamp is only written on a Safe still tracked, and carries the
+  rescan job's start: every balance it stored was read after then;
 - the **history backfill** of up to `SAFE_API_BACKFILL_HISTORY_PAGES` pages of executed Safe
   transactions - `historyBackfilledAt`, set only when a full-depth read gets every page it asks for.
   Native withdraws are built from this history, so it decides whether the transaction list is whole.
 
 `historyFetchedAt` is not used for this: every one-page poll moves it, so it cannot say a backfill ran.
 
-The rescan runs on every `daoTransactions` job of a registered Safe, not only the first, so a job run
-later (a repair, a Safe execution, an admin re-crawl) also brings back balances a realtime update missed.
+Every `daoTransactions` job of a registered Safe whose crawl reaches the head queues a rescan, not only the
+first, so a job run later (a repair, a Safe execution, an admin re-crawl) also brings back balances a realtime
+update missed. The rescan is its own job so that a missed balance retries the rescan alone: retried inside the
+transfer job, it would crawl again, and after an admin reset delete and rebuild the whole transfer history each
+time.
 `assetsSyncedAt` only moves forward: a later rescan that misses a balance fails its job for a retry but
 does not take a Safe's assets back to `unverified`.
 
@@ -170,9 +174,10 @@ dropped after its last retry. Each leaves a tracked Safe without one of its thre
 A transfer crawl that stops short - a crawler stopped on a range it could not read or on a block range it could not
 resolve (the chain head lookup failed), or the job failed - fails the `daoTransactions` job of a registered Safe,
 so the queue's bounded retry runs it again, resuming from its saved progress (6 attempts within about a minute, the
-same retry `safe.track` and `safe.refresh` use). So does a balance rescan that could not store every balance: the
-retry crawls again from where the crawl stopped, which is short, and rescans. A DAO's job keeps swallowing its
-failures. Every stop and every missed balance is logged. The repair below is the fallback once the retries are spent,
+same retry `safe.track` and `safe.refresh` use). A `safe.assets` rescan that could not store every balance fails
+the same way and has the same retry, which reads the balances again and nothing else. A rescan the crawl could not
+queue is logged and left to the repair: failing the transfer job for it would crawl again. A DAO's job keeps
+swallowing its failures. Every stop and every missed balance is logged. The repair below is the fallback once the retries are spent,
 and the only recovery for the other failures.
 
 So when an open finds a tracked Safe missing any of the three stamps, the backend queues `safe.track` again with
@@ -183,7 +188,7 @@ So when an open finds a tracked Safe missing any of the three stamps, the backen
 - queues the history backfill **only if no backfill completed** - and then takes a slot of the cap
   first; with none left the repair waits for a later open, its day not spent. A Safe missing only its
   balances takes no slot,
-- re-runs the transfer crawl, which resumes from its stored progress, and the balance rescan after it.
+- re-runs the transfer crawl, which resumes from its stored progress and queues the balance rescan.
 
 The answer to the app is still `tracked`. A repair is claimed atomically by moving `lastSeenAt`, so
 it runs at most once a day per Safe and once across concurrent opens. A Safe a workspace just
@@ -236,7 +241,7 @@ It answers from the store alone: `daoSafe`, `synced`, the `SafeAccount` fields (
 | `transfersSyncedAt: null`, a crawler's `lastSync` behind the head | A transfer crawler stopped on a range it could not read. The queue retries the job for about a minute | `Crawler stopped on a range it could not read…`, `Safe transfer crawl stopped short`, then the queue's `Message handler failed; retry scheduled` / `Message dropped after the last attempt` |
 | `transfersSyncedAt: null`, `blockNumber: null` | The Safe's creation block could not be found, so nothing was crawled | `No creation block for the Safe, transfer crawl skipped` |
 | `transfersSyncedAt: null`, no crawler record at all | The transfer job never ran: no `aragon-dao` worker consumes the queue | Worker process and RabbitMQ connection |
-| `transfersSyncedAt` set, `assetsSyncedAt: null` (`assetsIndexed: false`) | A balance was not stored in the rescan after the crawl: an RPC failure, token metadata that could not be read, an empty `balanceOf` revert on a token not marked spam, or an aborted write. The queue retries the job for about a minute. A token that fails the same way every time keeps the assets `unverified` until it is marked spam or the cause is fixed | `Safe balance rescan missed balances` (`failed` names the tokens, the zero address for native), with `syncToken skipped: balance read failed` / `syncToken skipped: token could not be judged` / `syncToken token not found` / `Token does not implement balanceOf` / `error syncToken` / `syncNative skipped: balance read failed` before it |
+| `transfersSyncedAt` set, `assetsSyncedAt: null` (`assetsIndexed: false`) | A balance was not stored in the rescan after the crawl: an RPC failure, token metadata that could not be read, an empty `balanceOf` revert on a token not marked spam, or an aborted write. The queue retries the `safe.assets` job for about a minute. A token that fails the same way every time keeps the assets `unverified` until it is marked spam or the cause is fixed | `Safe balance rescan missed balances` (`failed` names the tokens, the zero address for native), with `syncToken skipped: balance read failed` / `syncToken skipped: token could not be judged` / `syncToken token not found` / `Token does not implement balanceOf` / `error syncToken` / `syncNative skipped: balance read failed` before it; `Unable to queue the Safe balance rescan` when the rescan never ran |
 | Stamps set but `/query/accounts` still `indexed: false` or `assetsIndexed: false` | The app's lookup is cached (5 minutes), or the Safe is no longer `tracked` | Reload, or check `tracked` and `blocked` |
 
 Logz.io searches: the crawler's name finds every line of one crawler, e.g.
@@ -247,7 +252,7 @@ without a `LOGZIO_KEY`.
 Once the cause is gone:
 
 - **Transfers and balances only** - `POST <admin-api>/queue/dao-transactions/:address/:network` crawls them again,
-  resuming from the saved progress, then rescans the balances. No Safe API budget.
+  resuming from the saved progress, then queues the balance rescan. No Safe API budget.
 - **The whole first sync** - `POST <admin-api>/safes/:network/:address` re-registers the Safe and queues it in full,
   history backfill included.
 - **Or wait** - the next workspace open repairs it, at most once a day per Safe (counted from `lastSeenAt`; setting

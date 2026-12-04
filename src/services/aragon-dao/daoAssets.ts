@@ -1,5 +1,6 @@
 import { Models } from '@dbModels'
 import CoinGeckoHelper from '@helpers/coinGecko'
+import RabbitMQHelper from '@helpers/rabbitMQ'
 import TokenSpam from '@helpers/tokenSpam'
 import TokenUtils from '@helpers/tokenUtils'
 import utils from '@helpers/utils'
@@ -9,15 +10,37 @@ import logger from '@logger'
 import type Asset from '@models/schema/asset'
 import type Dao from '@models/schema/dao'
 import type Token from '@models/schema/token'
-import DbTx from '@modules/dbTx'
 import DaoOrSafe from '@modules/daoOrSafe'
+import DbTx from '@modules/dbTx'
 import { ProxyToken } from '@modules/proxyToken'
 import { DaoMetrics } from '@services/aragon-dao/daoMetrics'
-import { type HexAddress, ITokenType, ITransactionType, type NetworksEnum, SpamSource } from '@types'
+import {
+  EnumQueueName,
+  type HexAddress,
+  type IQueueSafeAssets,
+  ITokenType,
+  ITransactionType,
+  type NetworksEnum,
+  SpamSource,
+} from '@types'
 import { formatUnits } from 'ethers'
 import type { ClientSession } from 'mongoose'
 
 const llo = logger.logMeta.bind(null, { service: 'service:dao:DaoAssets' })
+
+/**
+ * A registered Safe's balance rescan could not store every balance. Thrown so the queue's bounded retry runs the
+ * job again, and carries the tokens it missed - the zero address for the native balance - for the log.
+ */
+export class SafeAssetSyncError extends Error {
+  readonly failed: HexAddress[]
+
+  constructor(failed: HexAddress[]) {
+    super(`Safe balance rescan missed ${failed.length} balance(s): ${failed.join(', ')}`)
+    this.name = 'SafeAssetSyncError'
+    this.failed = failed
+  }
+}
 
 export const DaoAssets = {
   start: async ({ daoAddress, network }: { daoAddress: HexAddress; network: NetworksEnum }) => {
@@ -332,6 +355,34 @@ export const DaoAssets = {
     } catch (error) {
       logger.error('Error DaoAssets', llo({ error, logId: document.id }))
     }
+  },
+
+  /**
+   * The `safe.assets` job, queued by a registered Safe's transfer crawl once it reaches the head: rescan its
+   * balances and stamp `assetsSyncedAt` when every one is stored. A missed balance throws `SafeAssetSyncError`
+   * for the queue's bounded retry, which repeats the rescan alone - never the crawl, nor an admin reset before it.
+   * Stamped with this job's start: every balance it stored was read after then.
+   */
+  syncSafe: async ({ network, address }: IQueueSafeAssets) => {
+    const startedAt = new Date()
+    // Untracked since the crawl queued it: nothing to stamp, and its reads would only fail.
+    if (!(await Models.SafeAccount.findTracked(network, address))) return
+
+    const { failed } = await DaoAssets.rescan({ address, network })
+    if (failed.length > 0) {
+      logger.warn('Safe balance rescan missed balances', llo({ address, network, failed }))
+      throw new SafeAssetSyncError(failed)
+    }
+    await Models.SafeAccount.markAssetsSynced(network, address, startedAt)
+  },
+
+  /** Queue `syncSafe` for a Safe. */
+  queueSafeSync: async ({ network, address }: IQueueSafeAssets) => {
+    await RabbitMQHelper.sendMessage(
+      EnumQueueName.safeAssets,
+      { id: `safe-assets-${network}-${address}`, params: { network, address } },
+      { throwOnError: true },
+    )
   },
 
   /**

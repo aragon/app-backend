@@ -155,6 +155,34 @@ describe('AragonDao: index', () => {
       })
     })
 
+    it('registers the safe assets consumer with the bounded retry and no dead letter', async () => {
+      const processStub = sandbox.stub(RabbitMQHelper, 'process')
+
+      await AragonDaoService.start()
+
+      const consumer = processStub.getCalls().find(call => call.args[0] === EnumQueueName.safeAssets)
+      expect(consumer?.args[2]).to.deep.equal({
+        retry: {
+          maxAttempts: 6,
+          baseDelayMs: 2000,
+          maxDelayMs: 60000,
+        },
+      })
+    })
+
+    it('routes safe assets jobs to the Safe balance rescan', async () => {
+      const processStub = sandbox.stub(RabbitMQHelper, 'process')
+      const syncStub = sandbox.stub(DaoAssets, 'syncSafe').resolves()
+      const params = { network: NetworksEnum.ethereumSepolia, address: '0xd84C233A7D1578021d21E39785439bEdDB165F3D' }
+
+      await AragonDaoService.start()
+
+      const consumer = processStub.getCalls().find(call => call.args[0] === EnumQueueName.safeAssets)
+      await consumer!.args[1]({ params } as any)
+
+      expect(syncStub.calledOnceWith(params)).to.be.true
+    })
+
     it('routes registered Safe jobs to the tracking module', async () => {
       const process = sandbox.stub(RabbitMQHelper, 'process').resolves()
       const start = sandbox.stub(SafeTrackingModule, 'start').resolves()

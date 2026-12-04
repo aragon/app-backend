@@ -13,14 +13,7 @@ import DbTx from '@modules/dbTx'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
 import SafeTrackingModule from '@modules/safe/safeTracking'
 import { DaoAssets } from '@services/aragon-dao/daoAssets'
-import {
-  type HexAddress,
-  IDaoTransferLogs,
-  type IQueueDaoTransactions,
-  ITransactionType,
-  NetworksEnum,
-  TokenTransfer,
-} from '@types'
+import { IDaoTransferLogs, type IQueueDaoTransactions, ITransactionType, NetworksEnum, TokenTransfer } from '@types'
 import { Interface, zeroPadValue } from 'ethers'
 
 const llo = logger.logMeta.bind(null, { service: 'service:aragon-dao:DaoTransactions' })
@@ -48,20 +41,6 @@ export class SafeCrawlStoppedError extends Error {
     super(`Safe transfer crawl stopped short: ${stopped.map(item => item.logService).join(', ')}`)
     this.name = 'SafeCrawlStoppedError'
     this.stopped = stopped
-  }
-}
-
-/**
- * A registered Safe's balance rescan could not store every balance. Thrown so the queue's bounded retry runs the
- * job again, and carries the tokens it missed - the zero address for the native balance - for the log.
- */
-export class SafeAssetSyncError extends Error {
-  readonly failed: HexAddress[]
-
-  constructor(failed: HexAddress[]) {
-    super(`Safe balance rescan missed ${failed.length} balance(s): ${failed.join(', ')}`)
-    this.name = 'SafeAssetSyncError'
-    this.failed = failed
   }
 }
 
@@ -259,10 +238,15 @@ export const DaoTransactions = {
         await Models.SafeAccount.markTransfersSynced(holder.network, holder.address, new Date(startTime))
 
         // The crawl only queued balance updates, which land later, or never when a read fails. Its assets count as
-        // complete once every token its transfers name, and its native balance, is read and stored here.
-        const { failed } = await DaoAssets.rescan({ address: holder.address, network: holder.network })
-        if (failed.length > 0) throw new SafeAssetSyncError(failed)
-        await Models.SafeAccount.markAssetsSynced(holder.network, holder.address, new Date(startTime))
+        // complete once a `safe.assets` job has read and stored every balance. A separate job, so a missed balance
+        // retries the rescan alone: retrying this one would crawl again, and after an admin reset rebuild the whole
+        // history. A send that fails is logged, not thrown, for the same reason; the Safe stays `assets` unsynced
+        // and the repair of unsynced Safes queues this crawl, and so the rescan, again.
+        try {
+          await DaoAssets.queueSafeSync({ network: holder.network, address: holder.address })
+        } catch (error) {
+          logger.error('Unable to queue the Safe balance rescan', llo({ daoAddress, network, error }))
+        }
       }
 
       const duration = Date.now() - startTime
@@ -270,8 +254,6 @@ export const DaoTransactions = {
     } catch (error) {
       if (error instanceof SafeCrawlStoppedError) {
         logger.warn('Safe transfer crawl stopped short', llo({ daoAddress, network, stopped: error.stopped }))
-      } else if (error instanceof SafeAssetSyncError) {
-        logger.warn('Safe balance rescan missed balances', llo({ daoAddress, network, failed: error.failed }))
       } else {
         logger.error('Error start DaoTransactions', llo({ daoAddress, error }))
       }

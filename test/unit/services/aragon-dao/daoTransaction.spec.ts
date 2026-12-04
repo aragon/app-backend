@@ -9,12 +9,8 @@ import { BlockchainLogCrawler } from '@modules/crawlers'
 import ProxyWeb3Provider from '@modules/proxyProvider'
 import { ProxyToken } from '@modules/proxyToken'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
-import { DaoAssets } from '@services/aragon-dao/daoAssets'
-import {
-  DaoTransactions as DaoTransactionsService,
-  SafeAssetSyncError,
-  SafeCrawlStoppedError,
-} from '@services/aragon-dao/daoTransactions'
+import { DaoAssets, SafeAssetSyncError } from '@services/aragon-dao/daoAssets'
+import { DaoTransactions as DaoTransactionsService, SafeCrawlStoppedError } from '@services/aragon-dao/daoTransactions'
 import {
   EnumQueueName,
   IDaoTransferLogs,
@@ -1363,16 +1359,15 @@ describe('AragonDao: registered Safe transfers', () => {
         transactionHash: '0xdao',
         creatorAddress: sender,
       })
-      const rescan = sandbox.spy(DaoAssets, 'rescan')
-
       await DaoTransactionsService.start(params)
 
       expect(await syncedAt()).to.be.null
-      expect(rescan.notCalled).to.be.true
     })
   })
 
-  describe('asset sync stamp', () => {
+  describe('balance rescan', () => {
+    const safe = { network, address: safeAddress as `0x${string}` }
+    const rescans = () => send.getCalls().filter(call => call.args[0] === EnumQueueName.safeAssets)
     const stamps = async () =>
       await Models.SafeAccount.findOne(
         { id: `${network}-${safeAddress}` },
@@ -1387,80 +1382,151 @@ describe('AragonDao: registered Safe transfers', () => {
       await Models.Asset.create({ daoAddress: safeAddress, tokenAddress, network, amount: '1' })
     })
 
-    it('stores every balance after the crawl, then stamps the Safe', async () => {
-      tokenBalance.resolves({ balance: 5n * 10n ** 18n, unreadable: false })
-      nativeBalance.resolves('0xde0b6b3a7640000')
-      const before = Date.now()
+    describe('queued by the transfer crawl', () => {
+      it('queues a rescan of the Safe once its crawl reaches the head, without rescanning in the job', async () => {
+        const rescan = sandbox.spy(DaoAssets, 'rescan')
 
-      await DaoTransactionsService.start(params)
+        await DaoTransactionsService.start(params)
 
-      expect(await stored(tokenAddress)).to.equal('5.0')
-      expect(await stored(utils.zeroAddress)).to.equal('1.0')
-      const row = await stamps()
-      expect(row?.assetsSyncedAt?.getTime()).to.be.within(before, Date.now())
-      expect(row?.assetsSyncedAt?.getTime()).to.equal(row?.transfersSyncedAt?.getTime())
-    })
+        expect(rescans().map(call => call.args.slice(1))).to.deep.equal([
+          [
+            { id: `safe-assets-${network}-${safeAddress}`, params: { network, address: safeAddress } },
+            { throwOnError: true },
+          ],
+        ])
+        expect(rescan.notCalled).to.be.true
+        expect((await stamps())?.assetsSyncedAt).to.be.null
+      })
 
-    for (const [part, fail, missed] of [
-      ['a token', () => tokenBalance.resolves({ balance: null, unreadable: false }), tokenAddress],
-      ['the native', () => nativeBalance.resolves(null), utils.zeroAddress],
-    ] as const) {
-      it(`fails the job when ${part} balance read fails, so the queue retries it, and keeps assets incomplete`, async () => {
-        fail()
+      it('does not queue a rescan for a crawl that stopped short', async () => {
+        crawl.onFirstCall().callsFake(async function (this: BlockchainLogCrawler) {
+          this.crawlSetting.shutdown = true
+          return []
+        })
 
-        const error = await DaoTransactionsService.start(params).then(
+        await expect(DaoTransactionsService.start(params)).to.be.rejectedWith(SafeCrawlStoppedError)
+
+        expect(rescans()).to.have.length(0)
+      })
+
+      it('does not queue a rescan for an address that is also a DAO', async () => {
+        await Models.Dao.create({
+          address: safeAddress,
+          network,
+          blockNumber: 42,
+          transactionHash: '0xdao',
+          creatorAddress: sender,
+        })
+
+        await DaoTransactionsService.start(params)
+
+        expect(rescans()).to.have.length(0)
+      })
+
+      it('logs a rescan it could not queue and keeps the crawl it finished', async () => {
+        send.withArgs(EnumQueueName.safeAssets).rejects(new Error('broker down'))
+
+        await DaoTransactionsService.start(params)
+
+        expect((logger.error as sinon.SinonStub).calledWith('Unable to queue the Safe balance rescan')).to.be.true
+        const row = await stamps()
+        expect(row?.transfersSyncedAt).to.be.instanceOf(Date)
+        expect(row?.assetsSyncedAt).to.be.null
+      })
+
+      it('completes an admin reset whose balances cannot be read, so its retry never rebuilds the history', async () => {
+        tokenBalance.resolves({ balance: null, unreadable: false })
+        const reset = sandbox.spy(DaoTransactionsService, 'resetTransactions')
+
+        await DaoTransactionsService.start({ ...params, reset: true })
+        const error = await DaoAssets.syncSafe(safe).then(
           () => null,
           caught => caught,
         )
 
         expect(error).to.be.instanceOf(SafeAssetSyncError)
-        expect(error.failed).to.deep.equal([missed])
+        expect(reset.calledOnce).to.be.true
+        expect(crawl.callCount).to.equal(3)
+      })
+    })
+
+    describe('the rescan job', () => {
+      beforeEach(async () => {
+        await DaoTransactionsService.start(params)
+      })
+
+      it('stores every balance, then stamps the Safe with the job start', async () => {
+        tokenBalance.resolves({ balance: 5n * 10n ** 18n, unreadable: false })
+        nativeBalance.resolves('0xde0b6b3a7640000')
+        const before = Date.now()
+
+        await DaoAssets.syncSafe(safe)
+
+        expect(await stored(tokenAddress)).to.equal('5.0')
+        expect(await stored(utils.zeroAddress)).to.equal('1.0')
         const row = await stamps()
-        expect(row?.transfersSyncedAt).to.be.instanceOf(Date)
-        expect(row?.assetsSyncedAt).to.be.null
-        expect((logger.warn as sinon.SinonStub).calledWith('Safe balance rescan missed balances')).to.be.true
-        expect((logger.error as sinon.SinonStub).calledWith('Error start DaoTransactions')).to.be.false
+        expect(row?.assetsSyncedAt?.getTime()).to.be.within(before, Date.now())
+        expect(row?.assetsSyncedAt?.getTime()).to.be.at.least(row!.transfersSyncedAt!.getTime())
       })
-    }
 
-    it('stamps the Safe on the retry once the read succeeds', async () => {
-      tokenBalance.onFirstCall().resolves({ balance: null, unreadable: false })
-      await expect(DaoTransactionsService.start(params)).to.be.rejectedWith(SafeAssetSyncError)
+      for (const [part, fail, missed] of [
+        ['a token', () => tokenBalance.resolves({ balance: null, unreadable: false }), tokenAddress],
+        ['the native', () => nativeBalance.resolves(null), utils.zeroAddress],
+      ] as const) {
+        it(`fails when ${part} balance read fails, so the queue retries it, and keeps assets incomplete`, async () => {
+          fail()
 
-      await DaoTransactionsService.start(params)
+          const error = await DaoAssets.syncSafe(safe).then(
+            () => null,
+            caught => caught,
+          )
 
-      expect((await stamps())?.assetsSyncedAt).to.be.instanceOf(Date)
-    })
+          expect(error).to.be.instanceOf(SafeAssetSyncError)
+          expect(error.failed).to.deep.equal([missed])
+          const row = await stamps()
+          expect(row?.transfersSyncedAt).to.be.instanceOf(Date)
+          expect(row?.assetsSyncedAt).to.be.null
+          expect((logger.warn as sinon.SinonStub).calledWith('Safe balance rescan missed balances')).to.be.true
+        })
+      }
 
-    it('fails the job, without stamping, when the Safe is untracked during its rescan', async () => {
-      tokenBalance.callsFake(async () => {
+      it('stamps the Safe on the retry once the read succeeds, without crawling again', async () => {
+        tokenBalance.onFirstCall().resolves({ balance: null, unreadable: false })
+        await expect(DaoAssets.syncSafe(safe)).to.be.rejectedWith(SafeAssetSyncError)
+        crawl.resetHistory()
+
+        await DaoAssets.syncSafe(safe)
+
+        expect((await stamps())?.assetsSyncedAt).to.be.instanceOf(Date)
+        expect(crawl.notCalled).to.be.true
+      })
+
+      it('fails, without stamping, when the Safe is untracked during its rescan', async () => {
+        tokenBalance.callsFake(async () => {
+          await Models.SafeAccount.untrack(network, safeAddress)
+          return { balance: 0n, unreadable: false }
+        })
+
+        const error = await DaoAssets.syncSafe(safe).then(
+          () => null,
+          caught => caught,
+        )
+
+        // The native read is skipped once the Safe is gone, and a skipped read is not a stored one.
+        expect(error).to.be.instanceOf(SafeAssetSyncError)
+        expect(error.failed).to.deep.equal([utils.zeroAddress])
+        expect(nativeBalance.called).to.be.false
+        expect((await stamps())?.assetsSyncedAt).to.be.null
+      })
+
+      it('skips a Safe untracked before the job ran', async () => {
         await Models.SafeAccount.untrack(network, safeAddress)
-        return { balance: 0n, unreadable: false }
+        const rescan = sandbox.spy(DaoAssets, 'rescan')
+
+        await DaoAssets.syncSafe(safe)
+
+        expect(rescan.notCalled).to.be.true
       })
-
-      const error = await DaoTransactionsService.start(params).then(
-        () => null,
-        caught => caught,
-      )
-
-      // The native read is skipped once the Safe is gone, and a skipped read is not a stored one.
-      expect(error).to.be.instanceOf(SafeAssetSyncError)
-      expect(error.failed).to.deep.equal([utils.zeroAddress])
-      expect(nativeBalance.called).to.be.false
-      expect((await stamps())?.assetsSyncedAt).to.be.null
-    })
-
-    it('does not rescan the balances of a crawl that stopped short', async () => {
-      crawl.onFirstCall().callsFake(async function (this: BlockchainLogCrawler) {
-        this.crawlSetting.shutdown = true
-        return []
-      })
-      const rescan = sandbox.spy(DaoAssets, 'rescan')
-
-      await expect(DaoTransactionsService.start(params)).to.be.rejectedWith(SafeCrawlStoppedError)
-
-      expect(rescan.notCalled).to.be.true
-      expect((await stamps())?.assetsSyncedAt).to.be.null
     })
   })
 
@@ -1640,6 +1706,8 @@ describe('AragonDao: registered Safe transfers', () => {
     it(`stores an ERC20 ${side} under the Safe and queues its token balance`, async () => {
       await register()
       await DaoTransactionsService.start(params)
+      // Only the balance updates the logs queue, not the rescan the crawl queued.
+      send.resetHistory()
       const service =
         side === ITransactionSide.deposit
           ? ConfigIndexerHelper.builders.tokenDeposit(network, safeAddress)
@@ -1671,6 +1739,8 @@ describe('AragonDao: registered Safe transfers', () => {
   it('stores a SafeReceived deposit and queues the native balance', async () => {
     await register()
     await DaoTransactionsService.start(params)
+    // Only the balance updates the logs queue, not the rescan the crawl queued.
+    send.resetHistory()
 
     await processLog(ConfigIndexerHelper.builders.nativeDeposit(network, safeAddress), 'SafeReceived', [
       sender,
@@ -1697,6 +1767,8 @@ describe('AragonDao: registered Safe transfers', () => {
     it(`stores an ERC721 ${side} under the Safe without queueing an asset`, async () => {
       await register()
       await DaoTransactionsService.start(params)
+      // Only the balance updates the logs queue, not the rescan the crawl queued.
+      send.resetHistory()
       ;(ProxyToken.saveAndGetToken as sinon.SinonStub).resolves({
         address: tokenAddress,
         network,
@@ -1776,6 +1848,8 @@ describe('AragonDao: registered Safe transfers', () => {
   it('skips a SafeReceived deposit with no value', async () => {
     await register()
     await DaoTransactionsService.start(params)
+    // Only the balance updates the logs queue, not the rescan the crawl queued.
+    send.resetHistory()
 
     await processLog(ConfigIndexerHelper.builders.nativeDeposit(network, safeAddress), 'SafeReceived', [sender, 0n])
 
