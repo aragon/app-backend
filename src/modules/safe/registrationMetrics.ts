@@ -1,6 +1,7 @@
 import config from '@config'
 import { Models } from '@dbModels'
 import logger from '@logger'
+import { ISafeAccountSource } from '@types'
 import { Counter, Gauge, type Registry } from 'prom-client'
 
 const llo = logger.logMeta.bind(null, { service: 'safe:registrationMetrics' })
@@ -30,6 +31,7 @@ const SafeRegistrationMetrics = {
       'safe_registration_cap_used',
       'safe_registration_cap_limit',
       'safe_registration_caller_limit',
+      'safe_registration_unsynced',
     ])
       registry.removeSingleMetric(name)
 
@@ -70,6 +72,28 @@ const SafeRegistrationMetrics = {
       registers: [registry],
       collect() {
         this.set(config.SAFE_API.REGISTRATION_PER_CALLER_PER_HOUR)
+      },
+    })
+
+    new Gauge({
+      name: 'safe_registration_unsynced',
+      help: 'Tracked Safes whose first sync has not finished, by registration source and the part still missing',
+      labelNames: ['source', 'missing'],
+      registers: [registry],
+      async collect() {
+        // Every series is set, zero included, so a stuck count has a baseline to rise from.
+        this.reset()
+        try {
+          const rows = await Models.SafeAccount.unsyncedCounts()
+          for (const source of [...Object.values(ISafeAccountSource), 'unknown']) {
+            const row = rows.find(candidate => (candidate.source ?? 'unknown') === source)
+            this.set({ source, missing: 'transfers' }, row?.transfers ?? 0)
+            this.set({ source, missing: 'history' }, row?.history ?? 0)
+          }
+        } catch (error) {
+          // A labelled gauge left reset has no samples, rather than stale or zero ones.
+          logger.warn('Safe registration metrics: unsynced read failed', llo({ error }))
+        }
       },
     })
   },

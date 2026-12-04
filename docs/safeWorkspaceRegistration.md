@@ -117,12 +117,20 @@ On the API service's metrics (PrometheusStore -> admin-api `/metrics` -> Grafana
 | `safe_registration_deferred_total{limit}` | Accounts answered `deferred`, by `cap` or `caller`. One per account, not per request |
 | `safe_registration_cap_used` | Slots of the global cap taken this UTC hour, repairs included. Read from Mongo |
 | `safe_registration_cap_limit`, `safe_registration_caller_limit` | The configured limits |
+| `safe_registration_unsynced{source, missing}` | Tracked Safes whose first sync has not finished, read from Mongo. `source`: `workspace`, `admin`, or `unknown` for Safes tracked before `source` existed. `missing`: `transfers` (crawl stopped, no creation block) or `history` (backfill incomplete: Safe API budget, 404); a Safe missing both counts in each |
 
 Alert on `increase(safe_registration_deferred_total{limit="cap"}[1h]) > 0` (real users were turned
 away), and for early warning on `safe_registration_cap_used / safe_registration_cap_limit > 0.8`. A
 rising `limit="caller"` with no `cap` means one caller is asking too much, not that the cap is short.
 The counter lives in process memory and the store keeps one snapshot per service, so it reads right
 while the API runs as one instance; the gauges read Mongo.
+
+`safe_registration_unsynced{source="workspace"}` normally stays near the number of Safes registered in
+the last few minutes, as a first sync takes minutes. Steady growth means first syncs are getting
+stuck, and `missing` says which part; the repair path retries each at most once a day, on its next
+open. Watch the trend rather than a fixed threshold: the baseline moves with the registration rate.
+`unknown` is the rollout backlog (see Rollout). It only shrinks as those Safes are opened, so it is
+not an alert.
 
 Logs, one line per request:
 
