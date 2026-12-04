@@ -80,6 +80,14 @@ export default class SafeAccount extends Model {
   @prop({ type: () => Date, default: null })
   public historyBackfilledAt!: Date | null
 
+  /**
+   * The last completed backfill stopped at its page cap with older history left: the executions past it,
+   * and the native withdraws built from them, are not stored, so the Safe's transactions are `partial`.
+   * Written with `historyBackfilledAt`, so a later backfill that reaches the end clears it.
+   */
+  @prop({ type: () => Boolean, default: false })
+  public historyTruncated!: boolean
+
   /** Where the transfer crawl starts: the Safe's creation block. */
   @prop({ type: () => Number, default: null })
   public blockNumber!: number | null
@@ -245,11 +253,14 @@ export default class SafeAccount extends Model {
     return SafeAccount.isSynced(row) && row.assetsSyncedAt != null
   }
 
-  /** A full-depth backfill read every page it asked for. Only moves forward. */
-  static async markHistoryBackfilled(id: string, at: Date) {
+  /**
+   * A full-depth backfill read every page it asked for, `truncated` when older history was left past them.
+   * Only moves forward, so an older backfill cannot pair its flag with a newer stamp.
+   */
+  static async markHistoryBackfilled(id: string, at: Date, truncated = false) {
     return await this.updateOne(
       { id, $or: [{ historyBackfilledAt: null }, { historyBackfilledAt: { $lt: at } }] },
-      { $set: { historyBackfilledAt: at } },
+      { $set: { historyBackfilledAt: at, historyTruncated: truncated } },
     )
   }
 

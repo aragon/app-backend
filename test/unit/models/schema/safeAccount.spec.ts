@@ -208,6 +208,15 @@ describe('Model: SafeAccount', () => {
       expect(await Models.SafeAccount.claimRepair('unknown', now)).to.be.false
     })
 
+    it('refuses a synced Safe whose backfill was truncated, as a repair cannot read deeper', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, now)
+      await Models.SafeAccount.markAssetsSynced(NETWORK, SAFE, now)
+      await Models.SafeAccount.markHistoryBackfilled(id, now, true)
+
+      expect(await Models.SafeAccount.claimRepair(id, now)).to.be.false
+    })
+
     it('grants one of several concurrent claims', async () => {
       await Models.SafeAccount.track(NETWORK, SAFE)
 
@@ -279,6 +288,27 @@ describe('Model: SafeAccount', () => {
 
     await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, later)
     expect(Models.SafeAccount.isSynced((await Models.SafeAccount.findOne({ id }).lean())!)).to.be.true
+  })
+
+  it('writes the truncated flag with the backfill stamp, so only a newer backfill changes it', async () => {
+    const id = Models.SafeAccount.buildId(NETWORK, SAFE)
+    const first = new Date('2026-12-01T00:00:00Z')
+    const second = new Date('2026-12-02T00:00:00Z')
+    const read = async () => await Models.SafeAccount.findOne({ id }).lean()
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    expect((await read())?.historyTruncated).to.be.false
+
+    await Models.SafeAccount.markHistoryBackfilled(id, first, true)
+    expect(await read()).to.include({ historyTruncated: true })
+    // Truncated history is still a completed backfill.
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, first)
+    expect(Models.SafeAccount.isSynced((await read())!)).to.be.true
+
+    // A newer backfill that reached the end clears it; an older one cannot set it back.
+    await Models.SafeAccount.markHistoryBackfilled(id, second, false)
+    await Models.SafeAccount.markHistoryBackfilled(id, first, true)
+    expect(await read()).to.include({ historyTruncated: false })
+    expect((await read())?.historyBackfilledAt).to.deep.equal(second)
   })
 
   it('moves the asset sync stamp only forward and counts a Safe fully synced only with all three stamps', async () => {
