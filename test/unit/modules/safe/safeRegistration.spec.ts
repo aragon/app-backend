@@ -39,10 +39,11 @@ describe('Module: SafeRegistration', () => {
   const row = (address: HexAddress = SAFE) =>
     Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(NETWORK, address) }).lean()
   /** Both sync stamps, as a complete first sync leaves them. */
-  const markSynced = async () => {
-    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
-    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+  const markSyncedFor = async (address: HexAddress) => {
+    await Models.SafeAccount.markTransfersSynced(NETWORK, address, new Date(NOW))
+    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, address), new Date(NOW))
   }
+  const markSynced = () => markSyncedFor(SAFE)
 
   beforeEach(() => {
     sandbox = sinon.createSandbox()
@@ -377,13 +378,47 @@ describe('Module: SafeRegistration', () => {
     expect(sent(EnumQueueName.safeTrack)).to.have.length(1)
   })
 
-  it('registers nothing when the cap is zero', async () => {
+  it('registers nothing when the cap is zero, without a Safe check', async () => {
     config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
 
     const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
 
     expect(result.status).to.equal(ISafeRegistrationStatus.deferred)
     expect(await row()).to.be.null
+    expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+  })
+
+  it('defers every account once the hour is spent, without a Safe check, and still answers the others', async () => {
+    config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 1
+    await Models.SafeCache.consumeBudget(Models.SafeCache.registrationBudgetId(NOW), 1, NOW)
+    await Models.SafeAccount.track(NETWORK, OTHER_SAFE)
+    await markSyncedFor(OTHER_SAFE)
+
+    const results = await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: SAFE },
+      { network: NETWORK, address: OTHER_SAFE },
+    ])
+
+    expect(results).to.deep.equal([
+      { network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.deferred, retryAfter: 45 * 60 },
+      { network: NETWORK, address: OTHER_SAFE, status: ISafeRegistrationStatus.tracked },
+    ])
+    expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+    expect(await capUsed()).to.equal(1)
+  })
+
+  it('reads the cap once per request, and not at all when no account needs a check', async () => {
+    const isCapSpent = sandbox.spy(SafeRegistrationModule, '_isCapSpent')
+
+    await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: SAFE },
+      { network: NETWORK, address: OTHER_SAFE },
+    ])
+    expect(isCapSpent.calledOnce).to.be.true
+
+    isCapSpent.resetHistory()
+    await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+    expect(isCapSpent.notCalled).to.be.true
   })
 
   it('answers tracked and refunds the cap when another request registered the Safe first', async () => {

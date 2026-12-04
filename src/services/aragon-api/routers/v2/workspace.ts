@@ -72,7 +72,8 @@ const WorkspaceRouter = {
      * @apiDescription Idempotent. Called when a workspace is opened, with its accounts. Each Safe not yet
      * tracked is checked onchain and registered, which queues its first sync: owners, Safe
      * transactions, transfers and assets. One status per account, in request order: `dao`, `tracked`,
-     * `registered`, `deferred` (the hourly cap is reached - ask again after `retryAfter` seconds),
+     * `registered`, `deferred` (the hourly cap is reached - ask again after `retryAfter` seconds; answered
+     * before the Safe check, so an address that is not a Safe gets it too while the cap is spent),
      * `unsupported` (not a Safe, a chain with no Safe service, or a Safe an admin removed) or
      * `unavailable` (the check or the queue failed - ask again on the next open).
      *

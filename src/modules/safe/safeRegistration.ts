@@ -80,6 +80,10 @@ const SafeRegistrationModule = {
 
     const tracked: string[] = []
     const unsynced: RepairCandidate[] = []
+    // Read once, and only if some account gets that far: with the hour spent, answer `deferred` before
+    // a Safe check, so a full cap costs no gateway read per account.
+    let capSpent: Promise<boolean> | null = null
+    const isCapSpent = () => (capSpent ??= SafeRegistrationModule._isCapSpent(now))
     const results = await mapLimit<SafeRef, ISafeRegistrationResult>(
       accounts,
       CHECK_CONCURRENCY,
@@ -102,6 +106,7 @@ const SafeRegistrationModule = {
         }
 
         try {
+          if (await isCapSpent()) return SafeRegistrationModule._deferred(account, now)
           return await SafeRegistrationModule._claim(account, now)
         } catch (error) {
           logger.warn('Unable to register a Safe for a workspace', llo({ ...account, error }))
@@ -165,6 +170,22 @@ const SafeRegistrationModule = {
     return granted ? budgetId : null
   },
 
+  /** Whether this hour's cap has no slot left. A hint: `_takeSlot` still decides. */
+  async _isCapSpent(now: number): Promise<boolean> {
+    const budgetId = Models.SafeCache.registrationBudgetId(now)
+    return await Models.SafeCache.isBudgetSpent(budgetId, config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR)
+  },
+
+  /** Past the cap: ask again once the hour rolls over. */
+  _deferred(account: SafeRef, now: number): ISafeRegistrationResult {
+    logger.warn('Workspace Safe registration cap reached for this hour', llo({ ...account }))
+    return {
+      ...account,
+      status: ISafeRegistrationStatus.deferred,
+      retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
+    }
+  },
+
   async _refund(slot: string | null): Promise<void> {
     if (slot) await Models.SafeCache.refundBudget(slot)
   },
@@ -193,15 +214,9 @@ const SafeRegistrationModule = {
       }
     }
 
+    // The cap can fill between the read in `ensure` and here; the charge decides.
     const slot = await SafeRegistrationModule._takeSlot(now)
-    if (!slot) {
-      logger.warn('Workspace Safe registration cap reached for this hour', llo({ network, address }))
-      return {
-        ...account,
-        status: ISafeRegistrationStatus.deferred,
-        retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
-      }
-    }
+    if (!slot) return SafeRegistrationModule._deferred(account, now)
     const refund = () => SafeRegistrationModule._refund(slot)
 
     if (!(await Models.SafeAccount.claim(network, address, new Date(now)))) {

@@ -16,6 +16,15 @@ const WorkspaceAccounts = {
   },
 
   /**
+   * `SafeAccount` ids for the accounts, so a lookup hits the unique `id` index rather than scanning a
+   * network per `{ network, safeAddress }` branch. Addresses arrive checksummed - the schema's
+   * `joiAddress` and `WorkspaceAccountScope.normalize` both apply `getAddress` - as every stored id is.
+   */
+  safeAccountIds(accounts: IWorkspaceAccountRef[]): string[] {
+    return accounts.map(({ network, address }) => Models.SafeAccount.buildId(network, address))
+  },
+
+  /**
    * Registered Safes, keyed like `WorkspaceAccountScope.key`. `transfers` once a transfer crawl has
    * reached the chain head, which makes its assets complete. `synced` once its history backfill has
    * completed too, which makes its transactions complete: native withdraws are built from history.
@@ -25,7 +34,7 @@ const WorkspaceAccounts = {
   ): Promise<Map<string, { transfers: boolean; synced: boolean }>> {
     if (accounts.length === 0) return new Map()
     const rows = await Models.SafeAccount.find(
-      { ...WorkspaceAccountScope.filter(accounts, 'safeAddress'), tracked: true },
+      { id: { $in: WorkspaceAccounts.safeAccountIds(accounts) }, tracked: true },
       { network: 1, safeAddress: 1, transfersSyncedAt: 1, historyBackfilledAt: 1 },
     ).lean()
     return new Map(

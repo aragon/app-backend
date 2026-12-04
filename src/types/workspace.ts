@@ -41,7 +41,7 @@ export interface IWorkspaceCoverage {
 export interface IWorkspaceAccount extends IWorkspaceAccountRef {
   type: 'dao' | 'safe' | 'unknown'
   status: 'available' | 'unsupported' | 'unavailable'
-  /** A DAO, or a registered Safe whose transfers have reached the chain head once. */
+  /** A DAO, or a registered Safe whose first sync finished: transfers crawled to the chain head and history backfilled. */
   indexed: boolean
   /** Safes only: registered for tracking, by an admin or by `POST /v2/workspaces/track`. */
   tracked?: boolean

@@ -34,7 +34,7 @@ const WorkspacePendingTransactions = {
     { transfers = true }: { transfers?: boolean } = {},
   ): Promise<{ coverage: IWorkspaceCoverage[]; stale: IWorkspaceAccountRef[]; tracked: IWorkspaceAccountRef[] }> {
     const [rows, indexed, daoSafeFlags] = await Promise.all([
-      Models.SafeAccount.find(WorkspaceAccountScope.filter(accounts, 'safeAddress'))
+      Models.SafeAccount.find({ id: { $in: WorkspaceAccounts.safeAccountIds(accounts) } })
         .select('network safeAddress queueFetchedAt queueComplete tracked')
         .lean(),
       WorkspaceAccounts.coverage(accounts, 'transactions'),

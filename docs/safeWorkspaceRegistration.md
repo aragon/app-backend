@@ -21,7 +21,7 @@ One entry per distinct account, in request order:
 | `dao` | An indexed DAO. Needs no registration | Nothing |
 | `tracked` | Registered before, by an admin or an earlier open. If its first sync never finished, the backend queues it again (see Repair) | Nothing |
 | `registered` | Registered by this request; the first sync is queued | Refetch assets and transactions later |
-| `deferred` | The hourly registration cap is reached. Carries `retryAfter` (seconds) | Ask again on a later open |
+| `deferred` | The hourly registration cap is reached. Carries `retryAfter` (seconds). Answered before the Safe check, so an address that is not a Safe gets it too while the cap is spent | Ask again on a later open |
 | `unsupported` | Not a Safe, a chain with no Safe transaction service, or a Safe an admin removed. May carry `error.code` | Nothing; asking again changes nothing |
 | `unavailable` | The Safe check or the job queue failed. May carry `error.code` and `retryAfter` | Ask again on the next open |
 
@@ -82,7 +82,9 @@ stopped early; both get one.
   (cached, no Safe API budget) before anything is written.
 - **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) slots per hour across every caller,
   one for each workspace registration, and one for each repair that will run a history backfill.
-  Zero turns them off. Admin registration is not capped.
+  Zero turns them off. Admin registration is not capped. The cap is read once per request before
+  any Safe check, so once the hour is spent a request costs no gateway reads; a slot is still taken
+  only after a Safe passes its check.
 - **Admin removal sticks.** `DELETE /safes/:network/:address` sets `blocked`; only an admin add
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the
