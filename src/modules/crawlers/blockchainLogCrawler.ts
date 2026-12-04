@@ -132,6 +132,8 @@ class BlockchainLogCrawler {
     }
 
     this.crawlSetting.crawling = true
+    // A pooling crawler is reused across runs: a stop belongs to the run that hit it, not to the next one.
+    this.crawlSetting.shutdown = false
     try {
       let isExistingSync = true
       if (this.crawlParams.logService) {
