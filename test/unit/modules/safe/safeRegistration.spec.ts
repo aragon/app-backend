@@ -516,7 +516,66 @@ describe('Module: SafeRegistration', () => {
     expect(retried.status).to.equal(ISafeRegistrationStatus.registered)
   })
 
+  describe('undoing a registration that fails after its slots were taken', () => {
+    it('refunds both slots when the claim itself fails', async () => {
+      sandbox.stub(Models.SafeAccount, 'claim').rejects(new Error('database down'))
+
+      const [result] = await ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.unavailable)
+      expect(sent(EnumQueueName.safeTrack)).to.have.length(0)
+      expect(await capUsed()).to.equal(0)
+      expect(await callerUsed()).to.equal(0)
+    })
+
+    it('still refunds the global slot when the caller refund fails', async () => {
+      queueError = new Error('broker down')
+      const refundBudget = Models.SafeCache.refundBudget.bind(Models.SafeCache)
+      const refund = sandbox.stub(Models.SafeCache, 'refundBudget').callsFake(async (...args: unknown[]) => {
+        const id = args[0] as string
+        if (id.includes('registration-caller')) throw new Error('database down')
+        return await refundBudget(id)
+      })
+
+      const [result] = await ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.unavailable)
+      expect(refund.callCount).to.equal(2)
+      expect(await capUsed()).to.equal(0)
+      expect(await callerUsed()).to.equal(1)
+    })
+
+    it('still refunds both slots when handing the Safe back fails', async () => {
+      queueError = new Error('broker down')
+      sandbox.stub(Models.SafeAccount, 'release').rejects(new Error('database down'))
+
+      const [result] = await ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.unavailable)
+      expect(await capUsed()).to.equal(0)
+      expect(await callerUsed()).to.equal(0)
+    })
+  })
+
   describe('limit per caller', () => {
+    it('stops checking Safes once a worker finds the limit spent mid-request', async () => {
+      config.SAFE_API.REGISTRATION_PER_CALLER_PER_HOUR = 1
+      const accounts = Array.from({ length: 12 }, (_, index) => ({
+        network: NETWORK,
+        address: `0x${(index + 1).toString(16).padStart(40, '0')}` as HexAddress,
+      }))
+      reply = (params: { address: string }) => ({ address: params.address, owners: [SAFE], threshold: 1 })
+
+      const results = await ensure(accounts)
+
+      expect(results.filter(result => result.status === ISafeRegistrationStatus.registered)).to.have.length(1)
+      expect(results.filter(result => result.status === ISafeRegistrationStatus.deferred)).to.have.length(11)
+      // The first read found room, so the checks already in flight run (4 at a time); every account
+      // started after a worker found the limit spent defers without one.
+      expect(sent(EnumQueueName.safeRead).length).to.be.at.most(5)
+      expect(deferredLogs()).to.deep.equal([{ caller: CALLER, byCap: 0, byCallerLimit: 11 }])
+    })
+
     it('defers a caller past its limit without a Safe check, while another caller still registers', async () => {
       config.SAFE_API.REGISTRATION_PER_CALLER_PER_HOUR = 1
       await ensure([{ network: NETWORK, address: SAFE }])
