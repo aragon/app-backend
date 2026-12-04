@@ -81,12 +81,12 @@ stopped early; both get one.
   it queues the first sync, however many workspaces open at once.
 - **Onchain check first.** Every Safe, a DAO's included, is read from chain through the gateway
   (cached, no Safe API budget) before anything is written.
-- **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) slots per hour across every caller,
+- **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 200) slots per hour across every caller,
   one for each workspace registration, and one for each repair that will run a history backfill.
   Zero turns them off. Admin registration is not capped. The cap is read once per request before
   any Safe check, so once the hour is spent a request costs no gateway reads; a slot is still taken
   only after a Safe passes its check.
-- **Limit per caller.** `SAFE_REGISTRATION_PER_CALLER_PER_HOUR` (default 10) new registrations per
+- **Limit per caller.** `SAFE_REGISTRATION_PER_CALLER_PER_HOUR` (default 50) new registrations per
   caller per hour, inside the cap, so one caller cannot spend the hour for everyone. A registration
   takes the caller's slot first, then the cap's, and gives both back on any failure; a caller past
   its limit never writes to the shared cap. Repairs take none of it: they only re-queue a Safe
@@ -103,7 +103,10 @@ stopped early; both get one.
   cap slot refunded, so the next open tries again.
 
 A backfill costs two Safe API budget units for most Safes, up to `SAFE_API_BACKFILL_HISTORY_PAGES + 1`.
-The transfer crawl costs RPC only.
+The transfer crawl costs RPC only. Backfills draw from the page share of `SAFE_API_BUDGET_GLOBAL_PER_HOUR`
+(`SAFE_API_BUDGET_PAGE_SHARE`, 80%), the same share the app's queue and history reads use. The defaults
+(750 units, 600 of them for pages) fit a full hour of registrations at two units each and leave about
+200 for those reads; raise the two together.
 
 ## Monitoring
 
