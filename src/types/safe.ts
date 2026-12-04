@@ -244,6 +244,13 @@ export interface ISafeRegistrationResult {
   error?: { code: string }
 }
 
+/** A registered Safe whose transfer crawl reached the head, to read and store every balance of. */
+export interface IQueueSafeAssets {
+  network: NetworksEnum
+  /** Checksummed. */
+  address: HexAddress
+}
+
 /** A registered Safe to start tracking. */
 export interface IQueueSafeTrack {
   network: NetworksEnum

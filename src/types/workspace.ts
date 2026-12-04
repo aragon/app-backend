@@ -41,15 +41,19 @@ export interface IWorkspaceCoverage {
 export interface IWorkspaceAccount extends IWorkspaceAccountRef {
   type: 'dao' | 'safe' | 'unknown'
   status: 'available' | 'unsupported' | 'unavailable'
-  /** A DAO, or a registered Safe whose first sync finished: transfers crawled to the chain head and history backfilled. */
+  /**
+   * A DAO, or a registered Safe whose transactions are complete: transfers crawled to the chain head and history
+   * backfilled. Does not wait for its balances - `assetsIndexed` says when those are complete.
+   */
   indexed: boolean
   /** Safes only: registered for tracking, by an admin or by `POST /v2/workspaces/track`. */
   tracked?: boolean
   /**
-   * Safes only: a registered Safe whose transfers are crawled to the chain head, which makes its assets complete -
-   * the same rule as its `assets` coverage. Set before `indexed` while the history backfill runs or stalls.
+   * Safes only: a registered Safe whose balances are all stored after its transfer crawl, which makes its assets
+   * complete - the same rule as its `assets` coverage. Can be set before `indexed` while the history backfill runs
+   * or stalls.
    */
-  transfersIndexed?: boolean
+  assetsIndexed?: boolean
   name?: string | null
   safe?: ISafeInfoResponse
   error?: { code: string; retryAfter?: number }

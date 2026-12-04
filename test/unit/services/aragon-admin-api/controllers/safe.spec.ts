@@ -223,6 +223,7 @@ describe('Controller: SafeAdmin', () => {
         tracked: true,
         source: ISafeAccountSource.workspace,
         transfersSyncedAt: null,
+        assetsSyncedAt: null,
       })
       expect(status.account?.historyBackfilledAt).to.be.instanceOf(Date)
       expect(status.crawlers.map(item => [item.service, item.lastSync])).to.deep.equal([

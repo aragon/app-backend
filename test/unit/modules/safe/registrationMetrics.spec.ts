@@ -70,13 +70,17 @@ describe('Module: safe/registrationMetrics', () => {
 
     it('counts tracked Safes missing each first-sync stamp, by source', async () => {
       const at = new Date(NOW)
-      // Workspace: one with nothing yet, one whose transfers synced.
+      // Workspace: one with nothing yet, one whose transfers synced, one missing only its balances.
       await Models.SafeAccount.claim(NETWORK, safe(1), at)
       await Models.SafeAccount.claim(NETWORK, safe(2), at)
       await Models.SafeAccount.markTransfersSynced(NETWORK, safe(2), at)
+      await Models.SafeAccount.claim(NETWORK, safe(6), at)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, safe(6), at)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, safe(6)), at)
       // Admin: fully synced, so not counted.
       await Models.SafeAccount.track(NETWORK, safe(3))
       await Models.SafeAccount.markTransfersSynced(NETWORK, safe(3), at)
+      await Models.SafeAccount.markAssetsSynced(NETWORK, safe(3), at)
       await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, safe(3)), at)
       // Tracked before `source` and the stamps existed.
       await Models.SafeAccount.ensure(NETWORK, safe(4))
@@ -87,17 +91,20 @@ describe('Module: safe/registrationMetrics', () => {
       const snapshot = await registry.metrics()
 
       expect(sample(snapshot, 'workspace', 'transfers')).to.equal(1)
+      expect(sample(snapshot, 'workspace', 'assets')).to.equal(3)
       expect(sample(snapshot, 'workspace', 'history')).to.equal(2)
       expect(sample(snapshot, 'admin', 'transfers')).to.equal(0)
+      expect(sample(snapshot, 'admin', 'assets')).to.equal(0)
       expect(sample(snapshot, 'admin', 'history')).to.equal(0)
       expect(sample(snapshot, 'unknown', 'transfers')).to.equal(1)
+      expect(sample(snapshot, 'unknown', 'assets')).to.equal(1)
       expect(sample(snapshot, 'unknown', 'history')).to.equal(1)
     })
 
     it('reports every series at zero when every Safe is synced', async () => {
       const snapshot = await registry.metrics()
 
-      expect(snapshot.match(/^safe_registration_unsynced{.*} 0$/gm)).to.have.length(6)
+      expect(snapshot.match(/^safe_registration_unsynced{.*} 0$/gm)).to.have.length(9)
     })
 
     it('drops the unsynced samples and keeps the snapshot when the read fails', async () => {

@@ -73,7 +73,7 @@ const WorkspaceController = {
           status: 'available',
           indexed: !!registration?.synced,
           tracked: !!registration,
-          transfersIndexed: !!registration?.transfers,
+          assetsIndexed: !!registration?.assets,
           safe,
         }
       } catch (error) {

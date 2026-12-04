@@ -3,6 +3,7 @@ import TokenUtils from '@helpers/tokenUtils'
 import Web3Helper from '@helpers/web3'
 import Web3Utils from '@helpers/web3Utils'
 import Logger from '@logger'
+import DbTx from '@modules/dbTx'
 import { ProxyToken } from '@modules/proxyToken'
 import { DaoAssets } from '@services/aragon-dao/daoAssets'
 import { DaoMetrics } from '@services/aragon-dao/daoMetrics'
@@ -88,61 +89,124 @@ describe('AragonDao:Assets', () => {
       expect(await Models.Asset.countDocuments({ daoAddress: '0xDao', network: NetworksEnum.baseMainnet })).to.equal(0)
     })
 
-    it('skips a token job for a Safe that is not tracked', async () => {
+    it('skips a token job for a Safe that is not tracked, and reports the balance as not stored', async () => {
       await Models.SafeAccount.ensure(NetworksEnum.ethereumMainnet, '0xSafe')
       const tokenStub = sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ decimals: 18 } as any)
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
 
-      await DaoAssets.syncToken({
+      const synced = await DaoAssets.syncToken({
         daoAddress: '0xSafe',
         tokenAddress: '0xToken',
         network: NetworksEnum.ethereumMainnet,
       })
 
+      // A Safe untracked mid-rescan must not count as having its balances.
+      expect(synced).to.be.false
       expect(tokenStub.called).to.be.false
       expect(applyStub.called).to.be.false
     })
 
+    it('keeps the row and reports the token unsettled when it cannot be judged', async () => {
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('unknown')
+      const tokenStub = sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ decimals: 18 } as any)
+      await Models.Asset.create({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+        amount: '7',
+      } as any)
+
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
+
+      expect(synced).to.be.false
+      expect(tokenStub.called).to.be.false
+      const row = await Models.Asset.findExistingLog({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
+      expect(row?.amount).to.equal('7')
+      expect(loggerWarnStub.calledWithMatch('syncToken skipped: token could not be judged' as any)).to.be.true
+    })
+
+    it('reports the token unsettled when its balance write does not commit', async () => {
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
+      sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10', decimals: 18 } as any)
+      sandbox.stub(Web3Helper, 'getERC20BalanceResult').resolves({ balance: 500n, unreadable: false })
+      sandbox.stub(Logger, 'error')
+      // `executeTxFn` resolves with the existing row on a duplicate key instead of the write's own result.
+      sandbox.stub(DbTx, 'executeTxFn').resolves({ id: 'existing' })
+
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+        skipMetrics: true,
+      })
+
+      expect(synced).to.be.false
+    })
+
     it('recomputes dao metrics after applying the balance', async () => {
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10', decimals: 18 } as any)
       sandbox.stub(Web3Helper, 'getERC20BalanceResult').resolves({ balance: 500n, unreadable: false })
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xToken', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      expect(synced).to.be.true
       expect(applyStub.calledOnce).to.be.true
       expect(metricsStub.calledOnceWith({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })).to.be.true
     })
 
     it('removes an existing asset and recomputes metrics when the token is now spam', async () => {
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(false)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('excluded')
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xToken', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      // Spam is left out for good, which settles the token.
+      expect(synced).to.be.true
       expect(applyStub.calledOnce).to.be.true
       expect(applyStub.firstCall.args[0]).to.include({ amount: '0', token: null })
       expect(metricsStub.calledOnce).to.be.true
     })
 
-    it('skips apply and metrics when the balance read fails', async () => {
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+    it('skips apply and metrics, and reports the failure, when the balance read fails', async () => {
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10', decimals: 18 } as any)
       sandbox.stub(Web3Helper, 'getERC20BalanceResult').resolves({ balance: null, unreadable: false })
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xToken', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      expect(synced).to.be.false
       expect(applyStub.called).to.be.false
       expect(metricsStub.called).to.be.false
     })
 
     it('does not recompute metrics when skipMetrics is set', async () => {
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10', decimals: 18 } as any)
       sandbox.stub(Web3Helper, 'getERC20BalanceResult').resolves({ balance: 500n, unreadable: false })
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
@@ -162,9 +226,9 @@ describe('AragonDao:Assets', () => {
     it('removes a stale native ERC20 alias asset before redirecting to syncNative', async () => {
       const nativeAlias = '0x000000000000000000000000000000000000800A'
       const stubLogger = sandbox.stub(Logger, 'verbose')
-      const syncableStub = sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      const syncableStub = sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       const tokenStub = sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10', decimals: 18 } as any)
-      const syncNativeStub = sandbox.stub(DaoAssets, 'syncNative').resolves()
+      const syncNativeStub = sandbox.stub(DaoAssets, 'syncNative').resolves(false)
       await Models.Asset.create({
         daoAddress: '0xDao',
         tokenAddress: nativeAlias,
@@ -172,13 +236,15 @@ describe('AragonDao:Assets', () => {
         amount: '1',
       } as any)
 
-      await DaoAssets.syncToken({
+      const synced = await DaoAssets.syncToken({
         daoAddress: '0xDao',
         tokenAddress: nativeAlias,
         network: NetworksEnum.zksyncMainnet,
         skipMetrics: true,
       })
 
+      // The alias settles with the native balance it stands for.
+      expect(synced).to.be.false
       expect(syncableStub.called).to.be.false
       expect(tokenStub.called).to.be.false
       expect(
@@ -195,7 +261,7 @@ describe('AragonDao:Assets', () => {
     })
 
     it('skips non-fungible tokens and clears any stale asset row so an NFT is never a balance asset', async () => {
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ type: ITokenType.ERC721, decimals: 0 } as any)
       const balanceStub = sandbox.stub(Web3Helper, 'getERC20BalanceResult').resolves({ balance: 3n, unreadable: false })
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
@@ -212,7 +278,7 @@ describe('AragonDao:Assets', () => {
 
     it('marks a token spam and clears its row when the contract cannot answer balanceOf', async () => {
       const updateStub = sandbox.stub().resolves()
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({
         type: ITokenType.unknown,
         decimals: 18,
@@ -224,8 +290,14 @@ describe('AragonDao:Assets', () => {
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xFake', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xFake',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      // Marked spam and its row removed: the token is settled.
+      expect(synced).to.be.true
       expect(updateStub.calledOnce).to.be.true
       expect(updateStub.firstCall.args[0]).to.include({ isSpam: true, spamSource: SpamSource.UNREADABLE })
       expect(applyStub.firstCall.args[0]).to.include({ amount: '0', token: null })
@@ -234,7 +306,7 @@ describe('AragonDao:Assets', () => {
 
     it('scores the spam mark above the level RefreshSpamTokens would undo', async () => {
       const updateStub = sandbox.stub().resolves()
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({
         type: ITokenType.unknown,
         decimals: 18,
@@ -253,7 +325,7 @@ describe('AragonDao:Assets', () => {
 
     it('keeps a higher existing spam score instead of lowering it', async () => {
       const updateStub = sandbox.stub().resolves()
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({
         type: ITokenType.unknown,
         decimals: 18,
@@ -272,7 +344,7 @@ describe('AragonDao:Assets', () => {
 
     it('never marks a governance token spam even when balanceOf cannot be read', async () => {
       const updateStub = sandbox.stub().resolves()
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({
         type: ITokenType.ERC20,
         decimals: 18,
@@ -284,8 +356,14 @@ describe('AragonDao:Assets', () => {
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xGov', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xGov',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      // An empty revert may be a flaky RPC, not a missing `balanceOf`: a token that stays in keeps its row, unverified.
+      expect(synced).to.be.false
       expect(updateStub.called).to.be.false
       expect(applyStub.called).to.be.false
       expect(metricsStub.called).to.be.false
@@ -293,7 +371,7 @@ describe('AragonDao:Assets', () => {
 
     it('never marks a token spam on a testnet even when balanceOf cannot be read', async () => {
       const updateStub = sandbox.stub().resolves()
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({
         type: ITokenType.unknown,
         decimals: 18,
@@ -314,7 +392,7 @@ describe('AragonDao:Assets', () => {
 
     it('leaves the asset row alone when the balance read fails for a transient reason', async () => {
       const updateStub = sandbox.stub().resolves()
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({
         type: ITokenType.ERC20,
         decimals: 18,
@@ -333,29 +411,39 @@ describe('AragonDao:Assets', () => {
 
     it('logs an error and returns when the token is not found', async () => {
       const stubLogger = sandbox.stub(Logger, 'error')
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves(null)
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xToken', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      expect(synced).to.be.false
       expect(applyStub.called).to.be.false
       expect(stubLogger.calledWithMatch('syncToken token not found' as any)).to.be.true
     })
 
-    it('logs an error on failure', async () => {
+    it('logs an error on failure and reports it', async () => {
       const stubLogger = sandbox.stub(Logger, 'error')
-      sandbox.stub(TokenUtils, 'isTokenSyncable').throws(new Error('Test Error'))
+      sandbox.stub(TokenUtils, 'tokenSyncability').throws(new Error('Test Error'))
 
-      await DaoAssets.syncToken({ daoAddress: '0xDao', tokenAddress: '0xToken', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncToken({
+        daoAddress: '0xDao',
+        tokenAddress: '0xToken',
+        network: NetworksEnum.ethereumMainnet,
+      })
 
+      expect(synced).to.be.false
       expect(stubLogger.calledWithMatch('error syncToken' as any)).to.be.true
     })
 
     it('falls back to the raw addresses and zero decimals when parse and decimals are missing', async () => {
       ;(Web3Utils.parseAddress as sinon.SinonStub).resetBehavior()
       ;(Web3Utils.parseAddress as sinon.SinonStub).returns(null)
-      sandbox.stub(TokenUtils, 'isTokenSyncable').resolves(true)
+      sandbox.stub(TokenUtils, 'tokenSyncability').resolves('syncable')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10' } as any)
       sandbox.stub(Web3Helper, 'getERC20BalanceResult').resolves({ balance: 500n, unreadable: false })
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
@@ -406,8 +494,9 @@ describe('AragonDao:Assets', () => {
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
 
+      expect(synced).to.be.true
       expect(applyStub.calledOnce).to.be.true
       expect(applyStub.firstCall.args[0]).to.include({
         daoAddress: '0xDao',
@@ -421,32 +510,35 @@ describe('AragonDao:Assets', () => {
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves(null)
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
 
-      await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
 
+      expect(synced).to.be.false
       expect(applyStub.called).to.be.false
       expect(stubLogger.calledWithMatch('syncNative token not found' as any)).to.be.true
     })
 
-    it('skips apply and metrics when the balance read fails', async () => {
+    it('skips apply and metrics, and reports the failure, when the balance read fails', async () => {
       const stubLogger = sandbox.stub(Logger, 'warn')
       sandbox.stub(ProxyToken, 'saveAndGetToken').resolves({ priceUsd: '10', decimals: 18 } as any)
       sandbox.stub(Web3Helper, 'getNativeBalance').resolves(null)
       const applyStub = sandbox.stub(DaoAssets, '_applyTokenBalance').resolves()
       const metricsStub = sandbox.stub(DaoMetrics, 'start').resolves()
 
-      await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
 
+      expect(synced).to.be.false
       expect(applyStub.called).to.be.false
       expect(metricsStub.called).to.be.false
       expect(stubLogger.calledWithMatch('syncNative skipped: balance read failed' as any)).to.be.true
     })
 
-    it('logs an error on failure', async () => {
+    it('logs an error on failure and reports it', async () => {
       const stubLogger = sandbox.stub(Logger, 'error')
       sandbox.stub(ProxyToken, 'saveAndGetToken').throws(new Error('Test Error'))
 
-      await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
+      const synced = await DaoAssets.syncNative({ daoAddress: '0xDao', network: NetworksEnum.ethereumMainnet })
 
+      expect(synced).to.be.false
       expect(stubLogger.calledWithMatch('error syncNative' as any)).to.be.true
     })
 
@@ -527,6 +619,24 @@ describe('AragonDao:Assets', () => {
 
       expect(upsertStub.called).to.be.false
       expect(deleteManyStub.called).to.be.false
+    })
+  })
+
+  describe('_commitAssetWrite', () => {
+    it('throws when the commit fails, so an aborted write is not counted as stored', async () => {
+      sandbox.stub(Logger, 'warn')
+      const write = sandbox.stub().callsFake(async session => {
+        await session.abortTransaction()
+      })
+
+      await expect(DaoAssets._commitAssetWrite(write)).to.be.rejected
+      expect(write.calledOnce).to.be.true
+    })
+
+    it('throws when the write resolves with something else than its own commit', async () => {
+      sandbox.stub(DbTx, 'executeTxFn').resolves({ id: 'existing' })
+
+      await expect(DaoAssets._commitAssetWrite(async () => undefined)).to.be.rejectedWith('Asset write did not commit')
     })
   })
 
@@ -663,6 +773,55 @@ describe('AragonDao:Assets', () => {
       await DaoAssets.assets({ address: '0xDao', network: NetworksEnum.ethereumMainnet } as any)
 
       expect(stubLogger.calledWithMatch('Error DaoAssets' as any)).to.be.true
+    })
+  })
+
+  describe('rescan', () => {
+    const holder = { address: '0xSafe' as const, network: NetworksEnum.ethereumMainnet }
+
+    it('reports no failure when every balance is stored', async () => {
+      sandbox.stub(Models.Transaction, 'distinct').resolves(['0xTokenA'])
+      sandbox.stub(Models.Asset, 'distinct').resolves(['0xTokenB'])
+      sandbox.stub(DaoAssets, 'syncToken').resolves(true)
+      sandbox.stub(DaoAssets, 'syncNative').resolves(true)
+
+      const result = await DaoAssets.rescan(holder)
+
+      expect(result.tokenAddresses).to.have.members(['0xTokenA', '0xTokenB'])
+      expect(result.failed).to.deep.equal([])
+    })
+
+    it('names each token whose balance was not stored, and the zero address for native', async () => {
+      sandbox.stub(Models.Transaction, 'distinct').resolves(['0xTokenA', '0xTokenB', '0xTokenC'])
+      sandbox.stub(Models.Asset, 'distinct').resolves([])
+      sandbox
+        .stub(DaoAssets, 'syncToken')
+        .callsFake(async ({ tokenAddress }) => !['0xTokenA', '0xTokenC'].includes(tokenAddress))
+      sandbox.stub(DaoAssets, 'syncNative').resolves(false)
+
+      const result = await DaoAssets.rescan(holder)
+
+      expect(result.failed).to.have.members(['0xTokenA', '0xTokenC', '0x0000000000000000000000000000000000000000'])
+    })
+
+    it('reads native even when a token read failed, so one rescan names every miss', async () => {
+      sandbox.stub(Models.Transaction, 'distinct').resolves(['0xTokenA'])
+      sandbox.stub(Models.Asset, 'distinct').resolves([])
+      sandbox.stub(DaoAssets, 'syncToken').resolves(false)
+      const syncNativeStub = sandbox.stub(DaoAssets, 'syncNative').resolves(true)
+
+      const result = await DaoAssets.rescan(holder)
+
+      expect(syncNativeStub.calledOnceWith({ daoAddress: '0xSafe', network: holder.network, skipMetrics: true })).to.be
+        .true
+      expect(result.failed).to.deep.equal(['0xTokenA'])
+    })
+
+    it('throws when the known tokens cannot be read, unlike assets', async () => {
+      sandbox.stub(Models.Transaction, 'distinct').rejects(new Error('database down'))
+      sandbox.stub(Models.Asset, 'distinct').resolves([])
+
+      await expect(DaoAssets.rescan(holder)).to.be.rejectedWith('database down')
     })
   })
 })

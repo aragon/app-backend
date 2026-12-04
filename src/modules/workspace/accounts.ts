@@ -2,6 +2,11 @@ import { Models } from '@dbModels'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import type { IWorkspaceAccountRef, IWorkspaceCoverage, IWorkspaceResource } from '@src/types/workspace'
 
+interface IRegisteredSafe {
+  assets: boolean
+  synced: boolean
+}
+
 const WorkspaceAccounts = {
   async findDaos(accounts: IWorkspaceAccountRef[]) {
     if (accounts.length === 0) return new Map<string, { name?: string }>()
@@ -25,22 +30,21 @@ const WorkspaceAccounts = {
   },
 
   /**
-   * Registered Safes, keyed like `WorkspaceAccountScope.key`. `transfers` once a transfer crawl has
-   * reached the chain head, which makes its assets complete. `synced` once its history backfill has
-   * completed too, which makes its transactions complete: native withdraws are built from history.
+   * Registered Safes, keyed like `WorkspaceAccountScope.key`. `assets` once the balance rescan after a
+   * transfer crawl to the chain head stored every balance, which makes its assets complete. `synced`
+   * once its transfers are crawled to the head and its history backfill has completed, which makes its
+   * transactions complete: native withdraws are built from history. Neither waits for the other.
    */
-  async findRegisteredSafes(
-    accounts: IWorkspaceAccountRef[],
-  ): Promise<Map<string, { transfers: boolean; synced: boolean }>> {
+  async findRegisteredSafes(accounts: IWorkspaceAccountRef[]): Promise<Map<string, IRegisteredSafe>> {
     if (accounts.length === 0) return new Map()
     const rows = await Models.SafeAccount.find(
       { id: { $in: WorkspaceAccounts.safeAccountIds(accounts) }, tracked: true },
-      { network: 1, safeAddress: 1, transfersSyncedAt: 1, historyBackfilledAt: 1 },
+      { network: 1, safeAddress: 1, transfersSyncedAt: 1, assetsSyncedAt: 1, historyBackfilledAt: 1 },
     ).lean()
     return new Map(
       rows.map(row => [
         WorkspaceAccountScope.key({ network: row.network, address: row.safeAddress }),
-        { transfers: row.transfersSyncedAt != null, synced: Models.SafeAccount.isSynced(row) },
+        { assets: row.assetsSyncedAt != null, synced: Models.SafeAccount.isSynced(row) },
       ]),
     )
   },
@@ -49,14 +53,12 @@ const WorkspaceAccounts = {
     const [daos, safes] = await Promise.all([
       WorkspaceAccounts.findDaos(accounts),
       // A Safe has no indexed proposals, so only its transfers and assets can be complete.
-      resource === 'proposals'
-        ? new Map<string, { transfers: boolean; synced: boolean }>()
-        : WorkspaceAccounts.findRegisteredSafes(accounts),
+      resource === 'proposals' ? new Map<string, IRegisteredSafe>() : WorkspaceAccounts.findRegisteredSafes(accounts),
     ])
     return accounts.map(account => {
       const key = WorkspaceAccountScope.key(account)
       const safe = safes.get(key)
-      const complete = resource === 'assets' ? safe?.transfers : safe?.synced
+      const complete = resource === 'assets' ? safe?.assets : safe?.synced
       return {
         account,
         resource,
