@@ -209,6 +209,7 @@ export interface IConfig {
     BACKFILL_HISTORY_PAGES: number
     BACKFILL_PAGE_SIZE: number
     REGISTRATION_PUBLIC_PER_HOUR: number
+    REGISTRATION_PER_CALLER_PER_HOUR: number
     MAX_PAGE_SIZE: number
   }
   CONTRACTS: {

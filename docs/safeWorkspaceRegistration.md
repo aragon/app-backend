@@ -21,7 +21,7 @@ One entry per distinct account, in request order:
 | `dao` | An indexed DAO. Needs no registration | Nothing |
 | `tracked` | Registered before, by an admin or an earlier open. If its first sync never finished, the backend queues it again (see Repair) | Nothing |
 | `registered` | Registered by this request; the first sync is queued | Refetch assets and transactions later |
-| `deferred` | The hourly registration cap is reached. Carries `retryAfter` (seconds). Answered before the Safe check, so an address that is not a Safe gets it too while the cap is spent | Ask again on a later open |
+| `deferred` | The hourly registration cap, or this caller's hourly limit, is reached. Carries `retryAfter` (seconds). Answered before the Safe check, so an address that is not a Safe gets it too while the cap is spent | Ask again on a later open |
 | `unsupported` | Not a Safe, a chain with no Safe transaction service, or a Safe an admin removed. May carry `error.code` | Nothing; asking again changes nothing |
 | `unavailable` | The Safe check or the job queue failed. May carry `error.code` and `retryAfter` | Ask again on the next open |
 
@@ -86,6 +86,17 @@ stopped early; both get one.
   Zero turns them off. Admin registration is not capped. The cap is read once per request before
   any Safe check, so once the hour is spent a request costs no gateway reads; a slot is still taken
   only after a Safe passes its check.
+- **Limit per caller.** `SAFE_REGISTRATION_PER_CALLER_PER_HOUR` (default 10) new registrations per
+  caller per hour, inside the cap, so one caller cannot spend the hour for everyone. A registration
+  takes the caller's slot first, then the cap's, and gives both back on any failure; a caller past
+  its limit never writes to the shared cap. Repairs take none of it: they only re-queue a Safe
+  registered before. Zero registers nothing, like the cap; set it to the cap to lift it.
+  The caller is the client IP the app's Vercel proxy forwards (`ClientIpHelper`):
+  `x-vercel-forwarded-for`, then the left-most `x-forwarded-for` entry. An IPv6 address counts by its
+  /64 network, since one subscriber usually holds a whole /64. Every request without a readable IP
+  shares one `unknown` caller. Trusting these headers relies on the API being reachable only with
+  the app's API key. `x-real-ip` and the socket address are not used: behind the proxy both name a
+  Vercel function, not the user.
 - **Admin removal sticks.** `DELETE /safes/:network/:address` sets `blocked`; only an admin add
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the
