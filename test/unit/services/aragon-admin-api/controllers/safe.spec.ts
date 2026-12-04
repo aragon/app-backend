@@ -226,6 +226,7 @@ describe('Controller: SafeAdmin', () => {
         assetsSyncedAt: null,
       })
       expect(status.account?.historyBackfilledAt).to.be.instanceOf(Date)
+      expect(status.account?.historyTruncated).to.equal(false)
       expect(status.crawlers.map(item => [item.service, item.lastSync])).to.deep.equal([
         [crawler('tokenDeposit'), 120],
         [crawler('tokenWithdraw'), 500],
@@ -240,6 +241,17 @@ describe('Controller: SafeAdmin', () => {
       await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date())
 
       expect(await SafeAdminController.status(params)).to.include({ daoSafe: true, synced: true })
+    })
+
+    it('reports a backfill cut off at the page cap as synced and truncated', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date())
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(), true)
+
+      const status = await SafeAdminController.status(params)
+
+      expect(status).to.include({ synced: true })
+      expect(status.account).to.include({ historyTruncated: true })
     })
   })
 
