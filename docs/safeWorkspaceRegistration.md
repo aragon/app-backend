@@ -47,8 +47,9 @@ Registration is not instant. The first sync has two parts, and each sets its own
 | `proposals` | never - a Safe has no indexed proposals | `unverified` |
 | `todo` | always the pending queue's status - the to-do list holds pending rows only | |
 
-`/v2/workspaces/query/accounts` reports `tracked: true` for a registered Safe and `indexed: true`
-once both stamps are set.
+`/v2/workspaces/query/accounts` reports `tracked: true` for a registered Safe, `transfersIndexed: true`
+once its transfers are synced (its `assets` are complete), and `indexed: true` once both stamps are set
+(its `transactions` are complete too).
 
 ## A DAO's Safe
 

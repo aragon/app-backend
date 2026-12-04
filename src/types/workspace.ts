@@ -45,6 +45,11 @@ export interface IWorkspaceAccount extends IWorkspaceAccountRef {
   indexed: boolean
   /** Safes only: registered for tracking, by an admin or by `POST /v2/workspaces/track`. */
   tracked?: boolean
+  /**
+   * Safes only: a registered Safe whose transfers are crawled to the chain head, which makes its assets complete -
+   * the same rule as its `assets` coverage. Set before `indexed` while the history backfill runs or stalls.
+   */
+  transfersIndexed?: boolean
   name?: string | null
   safe?: ISafeInfoResponse
   error?: { code: string; retryAfter?: number }

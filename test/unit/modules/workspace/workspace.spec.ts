@@ -950,12 +950,17 @@ describe('Module: Workspace', () => {
     await Models.SafeAccount.claim(SCOPE[1].network, SCOPE[1].address, new Date())
 
     const pending = await WorkspaceController.getAccounts({ accounts: [SCOPE[1], other] })
-    expect(pending.data[0]).to.include({ type: 'safe', tracked: true, indexed: false })
-    expect(pending.data[1]).to.include({ type: 'safe', tracked: false, indexed: false })
+    expect(pending.data[0]).to.include({ type: 'safe', tracked: true, transfersIndexed: false, indexed: false })
+    expect(pending.data[1]).to.include({ type: 'safe', tracked: false, transfersIndexed: false, indexed: false })
+
+    // Transfers synced, history backfill still due: the assets are complete, the transactions are not.
+    await Models.SafeAccount.markTransfersSynced(SCOPE[1].network, SCOPE[1].address as `0x${string}`, new Date())
+    const transfers = await WorkspaceController.getAccounts({ accounts: [SCOPE[1], other] })
+    expect(transfers.data[0]).to.include({ tracked: true, transfersIndexed: true, indexed: false })
 
     await markSynced(SCOPE[1].network, SCOPE[1].address)
     const synced = await WorkspaceController.getAccounts({ accounts: [SCOPE[1], other] })
-    expect(synced.data[0]).to.include({ tracked: true, indexed: true })
+    expect(synced.data[0]).to.include({ tracked: true, transfersIndexed: true, indexed: true })
   })
 
   describe('track', () => {
