@@ -171,8 +171,9 @@ and swallows its errors, a crawler can stop partway, the creation block may not 
 can stop past its first page when the budget runs out, a balance read can fail, and the `safe.track` job is
 dropped after its last retry. Each leaves a tracked Safe without one of its three stamps.
 
-A transfer crawl that stops short - a crawler stopped on a range it could not read or on a block range it could not
-resolve (the chain head lookup failed), or the job failed - fails the `daoTransactions` job of a registered Safe,
+A transfer crawl that stops short - a crawler stopped on a range it could not read, on a block range it could not
+resolve (the chain head lookup failed), or on an ERC-20 transfer it could not save (its token lookup or its write
+failed; a token marked spam is skipped on purpose), or the job failed - fails the `daoTransactions` job of a registered Safe,
 so the queue's bounded retry runs it again, resuming from its saved progress (6 attempts within about a minute, the
 same retry `safe.track` and `safe.refresh` use). A `safe.assets` rescan that could not store every balance fails
 the same way and has the same retry, which reads the balances again and nothing else. A rescan the crawl could not
@@ -238,7 +239,7 @@ It answers from the store alone: `daoSafe`, `synced`, the `SafeAccount` fields (
 | What it shows | What is wrong | Where to look |
 | --- | --- | --- |
 | `historyBackfilledAt: null` | The history backfill never completed: no Safe API key on the worker, the Safe unknown to the Safe transaction service (404), or the budget ran out mid-backfill | `aragon-dao` logs for `safe.refresh` jobs (`Message dropped after the last attempt`) and Safe API errors |
-| `transfersSyncedAt: null`, a crawler's `lastSync` behind the head | A transfer crawler stopped on a range it could not read. The queue retries the job for about a minute | `Crawler stopped on a range it could not read…`, `Safe transfer crawl stopped short`, then the queue's `Message handler failed; retry scheduled` / `Message dropped after the last attempt` |
+| `transfersSyncedAt: null`, a crawler's `lastSync` behind the head | A transfer crawler stopped on a range it could not read, or on an ERC-20 transfer it could not save. The queue retries the job for about a minute. A token that fails the same way every time holds the crawl at that block until the cause is fixed | `Crawler stopped on a range it could not read…` or `Safe transfer not saved, stopping its crawl` (with `Error saveAndGetToken` / `Error saving transfer` before it), `Safe transfer crawl stopped short`, then the queue's `Message handler failed; retry scheduled` / `Message dropped after the last attempt` |
 | `transfersSyncedAt: null`, `blockNumber: null` | The Safe's creation block could not be found, so nothing was crawled | `No creation block for the Safe, transfer crawl skipped` |
 | `transfersSyncedAt: null`, no crawler record at all | The transfer job never ran: no `aragon-dao` worker consumes the queue | Worker process and RabbitMQ connection |
 | `transfersSyncedAt` set, `assetsSyncedAt: null` (`assetsIndexed: false`) | A balance was not stored in the rescan after the crawl: an RPC failure, token metadata that could not be read, an empty `balanceOf` revert on a token not marked spam, or an aborted write. The queue retries the `safe.assets` job for about a minute. A token that fails the same way every time keeps the assets `unverified` until it is marked spam or the cause is fixed | `Safe balance rescan missed balances` (`failed` names the tokens, the zero address for native), with `syncToken skipped: balance read failed` / `syncToken skipped: token could not be judged` / `syncToken token not found` / `Token does not implement balanceOf` / `error syncToken` / `syncNative skipped: balance read failed` before it; `Unable to queue the Safe balance rescan` when the rescan never ran |
