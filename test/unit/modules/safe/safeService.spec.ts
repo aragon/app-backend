@@ -646,6 +646,28 @@ describe('Module: safe/safeService', () => {
       expect(truncatedFlags(account)).to.deep.equal([true])
     })
 
+    it('keeps a capped backfill truncated when the previous one was truncated too', async () => {
+      const { service, txService, account } = loadService()
+      account.ensure.resolves({ historyBackfilledAt: new Date(0), historyTruncated: true })
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(truncatedFlags(account)).to.deep.equal([true])
+    })
+
+    it('does not mark a capped backfill truncated once a previous one reached the end of the history', async () => {
+      const { service, txService, account } = loadService()
+      // A Safe that crossed the cap after a complete backfill: the pages read overlap stored history.
+      account.ensure.resolves({ historyBackfilledAt: new Date(0), historyTruncated: false })
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(backfilled(account)).to.have.length(1)
+      expect(truncatedFlags(account)).to.deep.equal([false])
+    })
+
     it('does not mark a backfill truncated when its last page ends the history', async () => {
       const { service, txService, account } = loadService()
       txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })

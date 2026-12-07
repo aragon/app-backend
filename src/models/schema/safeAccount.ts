@@ -81,9 +81,10 @@ export default class SafeAccount extends Model {
   public historyBackfilledAt!: Date | null
 
   /**
-   * The last completed backfill stopped at its page cap with older history left: the executions past it,
-   * and the native withdraws built from them, are not stored, so the Safe's transactions are `partial`.
-   * Written with `historyBackfilledAt`, so a later backfill that reaches the end clears it.
+   * No backfill has reached the end of the history: the first stopped at its page cap with older history
+   * left, so the executions past it, and the native withdraws built from them, are not stored and the
+   * Safe's transactions are `partial`. A later backfill that reaches the end clears it; once one has, a
+   * later one cut off by the cap does not set it again (see `SafeServiceModule.syncStore`).
    */
   @prop({ type: () => Boolean, default: false })
   public historyTruncated!: boolean

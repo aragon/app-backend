@@ -51,7 +51,9 @@ Registration is not instant. The first sync has three parts, and each sets its o
   A Safe with more history than the backfill reads (`SAFE_API_BACKFILL_HISTORY_PAGES` ×
   `SAFE_API_BACKFILL_PAGE_SIZE` executions) still gets the stamp - running it again cannot read deeper -
   with `historyTruncated: true`: its older executions, and the native withdraws built from them, are not
-  stored. Every backfill writes the flag, so one that reaches the end clears it.
+  stored. A backfill that reaches the end clears it, and once one has, a later backfill cut off by the cap
+  does not set it again: execution events store every execution after that one, so the pages it reads
+  overlap history already verified.
 
 `historyFetchedAt` is not used for this: every one-page poll moves it, so it cannot say a backfill ran.
 
@@ -227,10 +229,6 @@ With few tracked Safes this costs a handful of budget units in total. If their n
 before release, gate backfills on the global Safe budget's remaining headroom so a burst of
 re-syncs cannot crowd out users' Safe reads.
 
-`historyTruncated` came later and is not set from old data: a Safe backfilled before it reads as not
-truncated until its next backfill (an execution the store did not hold, or an admin re-registration)
-writes the flag.
-
 ## Troubleshooting a Safe that stays `indexed: false`
 
 `tracked: true` with `indexed: false` means the Safe is registered and at least one part of its first sync is
@@ -279,7 +277,7 @@ Once the cause is gone:
 | `transfersSyncedAt` | When a transfer crawl last reached the head with no crawler stopped by an error |
 | `assetsSyncedAt` | When the balance rescan after a transfer crawl last stored every balance it read |
 | `historyBackfilledAt` | When a full-depth history backfill last read every page it asked for |
-| `historyTruncated` | That backfill stopped at its page cap with older history left; the transactions are `partial` |
+| `historyTruncated` | No backfill has reached the end of the history: the first stopped at its page cap with older history left; the transactions are `partial` |
 
 `source` and `lastSeenAt` are there for a later clean-up of workspace registrations nobody opens;
 nothing removes them yet.

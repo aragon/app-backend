@@ -236,8 +236,11 @@ const SafeServiceModule = {
     // `historyFetchedAt` moves on any page-zero read, a one-page poll included, so it cannot tell
     // whether the backfill ran. This stamp moves only when one reached its full depth. A backfill cut
     // off by the page cap still counts as done - running it again cannot read deeper - but says so.
+    // Once a backfill reached the end, execution events store every later execution, so a later one cut
+    // off by the cap overlaps history already verified: only a history never verified stays truncated.
     if (complete && pages >= config.SAFE_API.BACKFILL_HISTORY_PAGES) {
-      await Models.SafeAccount.markHistoryBackfilled(account.id, new Date(), truncated)
+      const cutOff = truncated && (!row.historyBackfilledAt || row.historyTruncated === true)
+      await Models.SafeAccount.markHistoryBackfilled(account.id, new Date(), cutOff)
     }
   },
 
