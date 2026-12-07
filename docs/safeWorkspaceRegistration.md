@@ -48,6 +48,12 @@ Registration is not instant. The first sync has three parts, and each sets its o
 - the **history backfill** of up to `SAFE_API_BACKFILL_HISTORY_PAGES` pages of executed Safe
   transactions - `historyBackfilledAt`, set only when a full-depth read gets every page it asks for.
   Native withdraws are built from this history, so it decides whether the transaction list is whole.
+  A Safe with more history than the backfill reads (`SAFE_API_BACKFILL_HISTORY_PAGES` ×
+  `SAFE_API_BACKFILL_PAGE_SIZE` executions) still gets the stamp - running it again cannot read deeper -
+  with `historyTruncated: true`: its older executions, and the native withdraws built from them, are not
+  stored. A backfill that reaches the end clears it, and once one has, a later backfill cut off by the cap
+  does not set it again: execution events store every execution after that one, so the pages it reads
+  overlap history already verified.
 
 `historyFetchedAt` is not used for this: every one-page poll moves it, so it cannot say a backfill ran.
 
@@ -62,7 +68,7 @@ does not take a Safe's assets back to `unverified`.
 | Resource | Complete (`available`) once | Before that |
 | --- | --- | --- |
 | `assets` | the balance rescan stored every balance (`assetsSyncedAt`) | `source: index`, `unverified` |
-| `transactions` | transfers are synced **and** the backfill completed; then the pending queue's `available` / `partial` (+ `stale`) | `source: safe`, `unverified` - a DAO's Safe: the queue's status with `stale: true`, see below |
+| `transactions` | transfers are synced **and** the backfill completed; then the pending queue's `available` / `partial` (+ `stale`), always `partial` when the backfill was cut off (`historyTruncated`) | `source: safe`, `unverified` - a DAO's Safe: the queue's status with `stale: true`, see below |
 | `proposals` | never - a Safe has no indexed proposals | `unverified` |
 | `todo` | always the pending queue's status - the to-do list holds pending rows only | |
 
@@ -233,12 +239,13 @@ GET <admin-api>/safes/:network/:address
 ```
 
 It answers from the store alone: `daoSafe`, `synced`, the `SafeAccount` fields (`tracked`, `source`, `blocked`,
-`blockNumber`, `lastSeenAt`, the three stamps, `historyFetchedAt`, `queueFetchedAt`), and each transfer crawler's
+`blockNumber`, `lastSeenAt`, the three stamps, `historyTruncated`, `historyFetchedAt`, `queueFetchedAt`), and each transfer crawler's
 `lastSync`. Read it as follows:
 
 | What it shows | What is wrong | Where to look |
 | --- | --- | --- |
 | `historyBackfilledAt: null` | The history backfill never completed: no Safe API key on the worker, the Safe unknown to the Safe transaction service (404), or the budget ran out mid-backfill | `aragon-dao` logs for `safe.refresh` jobs (`Message dropped after the last attempt`) and Safe API errors |
+| `historyTruncated: true` (`transactions` stay `partial`) | The Safe has more executions than the backfill reads (`SAFE_API_BACKFILL_HISTORY_PAGES` pages of `SAFE_API_BACKFILL_PAGE_SIZE`). The executions past them, and the native withdraws built from them, are missing; ERC-20 transfers and incoming native deposits come from the chain and are complete. A repair does not run the backfill again | Raise `SAFE_API_BACKFILL_HISTORY_PAGES` on the worker, then re-register the Safe (below) |
 | `transfersSyncedAt: null`, a crawler's `lastSync` behind the head | A transfer crawler stopped on a range it could not read, or on an ERC-20 transfer it could not save. The queue retries the job for about a minute. A token that fails the same way every time holds the crawl at that block until the cause is fixed | `Crawler stopped on a range it could not read…` or `Safe transfer not saved, stopping its crawl` (with `Error saveAndGetToken` / `Error saving transfer` before it), `Safe transfer crawl stopped short`, then the queue's `Message handler failed; retry scheduled` / `Message dropped after the last attempt` |
 | `transfersSyncedAt: null`, `blockNumber: null` | The Safe's creation block could not be found, so nothing was crawled | `No creation block for the Safe, transfer crawl skipped` |
 | `transfersSyncedAt: null`, no crawler record at all | The transfer job never ran: no `aragon-dao` worker consumes the queue | Worker process and RabbitMQ connection |
@@ -270,6 +277,7 @@ Once the cause is gone:
 | `transfersSyncedAt` | When a transfer crawl last reached the head with no crawler stopped by an error |
 | `assetsSyncedAt` | When the balance rescan after a transfer crawl last stored every balance it read |
 | `historyBackfilledAt` | When a full-depth history backfill last read every page it asked for |
+| `historyTruncated` | No backfill has reached the end of the history: the first stopped at its page cap with older history left; the transactions are `partial` |
 
 `source` and `lastSeenAt` are there for a later clean-up of workspace registrations nobody opens;
 nothing removes them yet.

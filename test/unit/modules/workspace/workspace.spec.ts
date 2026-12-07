@@ -13,6 +13,7 @@ import BottleneckModule from '@modules/bottleneck'
 import ProviderModule from '@modules/provider'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
+import WorkspacePendingTransactions from '@modules/workspace/pendingTransactions'
 import { WORKSPACE_TODO_LIMIT } from '@modules/workspace/todo'
 import { BaseGovernance, MemberGovernanceFactory } from '@src/governance'
 import { SafeGateway } from '@services/aragon-gateway/safe'
@@ -568,6 +569,33 @@ describe('Module: Workspace', () => {
     await markSynced(SCOPE[0].network, SCOPE[0].address)
     const synced = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
     expect(synced.coverage[0]).to.include({ source: 'safe', status: 'available' })
+  })
+
+  it('reports a registered Safe whose backfill stopped at the page cap as partial', async () => {
+    sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const { network, address } = SCOPE[0]
+    const id = Models.SafeAccount.buildId(network, address)
+    const transactions = async () =>
+      (await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))).coverage[0]
+    await Models.SafeAccount.track(network, address)
+
+    // Truncated history does not lift a Safe whose transfers are still crawling out of `unverified`.
+    await Models.SafeAccount.markHistoryBackfilled(id, new Date(), true)
+    expect(await transactions()).to.include({ source: 'safe', status: 'unverified' })
+
+    await Models.SafeAccount.markTransfersSynced(network, address, new Date())
+    await Models.SafeAccount.markAssetsSynced(network, address, new Date())
+    expect(await transactions()).to.include({ source: 'safe', status: 'partial' })
+    const result = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
+    expect(result.partial).to.equal(true)
+
+    // The to-do list holds pending rows only, which the history cap does not cut.
+    const todo = await WorkspacePendingTransactions.coverage([SCOPE[0]], { transfers: false })
+    expect(todo.coverage[0]).to.include({ source: 'safe', status: 'available' })
+
+    // A later backfill that reaches the end of the history makes it whole again.
+    await Models.SafeAccount.markHistoryBackfilled(id, new Date(Date.now() + 1000), false)
+    expect(await transactions()).to.include({ source: 'safe', status: 'available' })
   })
 
   it('keeps a pending Safe that belongs to an installed DAO process', async () => {
