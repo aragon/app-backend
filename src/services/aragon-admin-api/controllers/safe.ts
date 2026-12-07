@@ -25,9 +25,10 @@ const SafeAdminController = {
   },
 
   /**
-   * Where a Safe's tracking and first sync stand, read from the store alone: its registration, both sync stamps,
+   * Where a Safe's tracking and first sync stand, read from the store alone: its registration, its sync stamps,
    * and how far each transfer crawler has got. A Safe that stays `synced: false` names the part that is missing -
-   * no `historyBackfilledAt` for the history, a crawler behind the head for the transfers.
+   * no `historyBackfilledAt` for the history, a crawler behind the head for the transfers. `assetsSyncedAt: null`
+   * with `transfersSyncedAt` set means the balance rescan after the crawl missed a balance.
    */
   status: async ({ network, address }: IQueueSafeTrack) => {
     const services = [
@@ -60,6 +61,7 @@ const SafeAdminController = {
               lastSeenAt: account.lastSeenAt,
               blockNumber: account.blockNumber,
               transfersSyncedAt: account.transfersSyncedAt,
+              assetsSyncedAt: account.assetsSyncedAt,
               historyBackfilledAt: account.historyBackfilledAt,
               historyFetchedAt: account.historyFetchedAt,
               queueFetchedAt: account.queueFetchedAt,

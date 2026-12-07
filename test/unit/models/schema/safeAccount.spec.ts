@@ -185,11 +185,12 @@ describe('Model: SafeAccount', () => {
       expect(await Models.SafeAccount.claimRepair(id, later(25))).to.be.true
     })
 
-    for (const missing of ['transfers', 'history'] as const) {
+    for (const missing of ['transfers', 'assets', 'history'] as const) {
       it(`grants a Safe whose ${missing} sync is all that is missing`, async () => {
         await Models.SafeAccount.track(NETWORK, SAFE)
-        if (missing === 'history') await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, now)
-        else await Models.SafeAccount.markHistoryBackfilled(id, now)
+        if (missing !== 'transfers') await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, now)
+        if (missing !== 'assets') await Models.SafeAccount.markAssetsSynced(NETWORK, SAFE, now)
+        if (missing !== 'history') await Models.SafeAccount.markHistoryBackfilled(id, now)
 
         expect(await Models.SafeAccount.claimRepair(id, now)).to.be.true
       })
@@ -198,6 +199,7 @@ describe('Model: SafeAccount', () => {
     it('refuses a synced, untracked or unknown Safe', async () => {
       await Models.SafeAccount.track(NETWORK, SAFE)
       await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, now)
+      await Models.SafeAccount.markAssetsSynced(NETWORK, SAFE, now)
       await Models.SafeAccount.markHistoryBackfilled(id, now)
       await Models.SafeAccount.ensure(NETWORK, OTHER_SAFE)
 
@@ -277,6 +279,35 @@ describe('Model: SafeAccount', () => {
 
     await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, later)
     expect(Models.SafeAccount.isSynced((await Models.SafeAccount.findOne({ id }).lean())!)).to.be.true
+  })
+
+  it('moves the asset sync stamp only forward and counts a Safe fully synced only with all three stamps', async () => {
+    const id = Models.SafeAccount.buildId(NETWORK, SAFE)
+    const later = new Date('2026-12-02T00:00:00Z')
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, later)
+    await Models.SafeAccount.markHistoryBackfilled(id, later)
+    const synced = await Models.SafeAccount.findOne({ id }).lean()
+    // Transactions are complete without the balances; the first sync is not.
+    expect(Models.SafeAccount.isSynced(synced!)).to.be.true
+    expect(Models.SafeAccount.isFullySynced(synced!)).to.be.false
+
+    await Models.SafeAccount.markAssetsSynced(NETWORK, SAFE, later)
+    await Models.SafeAccount.markAssetsSynced(NETWORK, SAFE, new Date('2026-12-01T00:00:00Z'))
+    const full = await Models.SafeAccount.findOne({ id }).lean()
+    expect(full?.assetsSyncedAt).to.deep.equal(later)
+    expect(Models.SafeAccount.isFullySynced(full!)).to.be.true
+  })
+
+  it('does not stamp the balances of a Safe untracked during its rescan, so an admin add starts unverified', async () => {
+    const id = Models.SafeAccount.buildId(NETWORK, SAFE)
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    await Models.SafeAccount.untrack(NETWORK, SAFE)
+
+    await Models.SafeAccount.markAssetsSynced(NETWORK, SAFE, new Date('2026-12-02T00:00:00Z'))
+    await Models.SafeAccount.track(NETWORK, SAFE)
+
+    expect((await Models.SafeAccount.findOne({ id }).lean())?.assetsSyncedAt).to.be.null
   })
 
   it('lists only registered Safes on the requested network', async () => {

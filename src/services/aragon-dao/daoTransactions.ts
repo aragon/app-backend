@@ -12,6 +12,7 @@ import { BlockchainLogCrawler } from '@modules/crawlers'
 import DbTx from '@modules/dbTx'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
 import SafeTrackingModule from '@modules/safe/safeTracking'
+import { DaoAssets } from '@services/aragon-dao/daoAssets'
 import { IDaoTransferLogs, type IQueueDaoTransactions, ITransactionType, NetworksEnum, TokenTransfer } from '@types'
 import { Interface, zeroPadValue } from 'ethers'
 
@@ -235,6 +236,17 @@ export const DaoTransactions = {
         const stopped = crawlers.filter(crawler => crawler.crawlSetting.shutdown)
         if (stopped.length > 0) throw new SafeCrawlStoppedError(stopped)
         await Models.SafeAccount.markTransfersSynced(holder.network, holder.address, new Date(startTime))
+
+        // The crawl only queued balance updates, which land later, or never when a read fails. Its assets count as
+        // complete once a `safe.assets` job has read and stored every balance. A separate job, so a missed balance
+        // retries the rescan alone: retrying this one would crawl again, and after an admin reset rebuild the whole
+        // history. A send that fails is logged, not thrown, for the same reason; the Safe stays `assets` unsynced
+        // and the repair of unsynced Safes queues this crawl, and so the rescan, again.
+        try {
+          await DaoAssets.queueSafeSync({ network: holder.network, address: holder.address })
+        } catch (error) {
+          logger.error('Unable to queue the Safe balance rescan', llo({ daoAddress, network, error }))
+        }
       }
 
       const duration = Date.now() - startTime
