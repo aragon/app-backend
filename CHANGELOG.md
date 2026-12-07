@@ -1,3 +1,14 @@
+## [0.47.0](https://github.com/aragon/app-backend/compare/v0.46.0...v0.47.0) (2026-12-07)
+
+### Features
+
+* **APP-1572:** Register workspace Safes for tracking through a public API ([#1722](https://github.com/aragon/app-backend/issues/1722)) ([909f6a0](https://github.com/aragon/app-backend/commit/909f6a0acb4da12a0f18bfd75ca73efa46e20b0f))
+* **APP-1575:** Mark Safe assets complete only once every balance is stored ([#1725](https://github.com/aragon/app-backend/issues/1725)) ([1f738f9](https://github.com/aragon/app-backend/commit/1f738f92bf6363dd470f51489fbccadd7bdc476e))
+* **APP-1577:** Limit workspace Safe registrations per caller IP ([#1723](https://github.com/aragon/app-backend/issues/1723)) ([83be222](https://github.com/aragon/app-backend/commit/83be222a59817403e99574026f500b13378c3a48))
+
+### Bug Fixes
+
+* **APP-1576:** Report partial transaction coverage when a Safe's history backfill hits the page cap ([#1726](https://github.com/aragon/app-backend/issues/1726)) ([d00dd44](https://github.com/aragon/app-backend/commit/d00dd4416d11376209a72d76d81bdac70c4986a7))
 ## [0.46.0](https://github.com/aragon/app-backend/compare/v0.45.0...v0.46.0) (2026-11-30)
 
 ### Features
