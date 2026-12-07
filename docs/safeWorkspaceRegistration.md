@@ -21,7 +21,7 @@ One entry per distinct account, in request order:
 | `dao` | An indexed DAO. Needs no registration | Nothing |
 | `tracked` | Registered before, by an admin or an earlier open. If its first sync never finished, the backend queues it again (see Repair) | Nothing |
 | `registered` | Registered by this request; the first sync is queued | Refetch assets and transactions later |
-| `deferred` | The hourly registration cap is reached. Carries `retryAfter` (seconds). Answered before the Safe check, so an address that is not a Safe gets it too while the cap is spent | Ask again on a later open |
+| `deferred` | The hourly registration cap, or this caller's hourly limit, is reached. Carries `retryAfter` (seconds). Answered before the Safe check, so an address that is not a Safe gets it too while the cap is spent | Ask again on a later open |
 | `unsupported` | Not a Safe, a chain with no Safe transaction service, or a Safe an admin removed. May carry `error.code` | Nothing; asking again changes nothing |
 | `unavailable` | The Safe check or the job queue failed. May carry `error.code` and `retryAfter` | Ask again on the next open |
 
@@ -81,18 +81,64 @@ stopped early; both get one.
   it queues the first sync, however many workspaces open at once.
 - **Onchain check first.** Every Safe, a DAO's included, is read from chain through the gateway
   (cached, no Safe API budget) before anything is written.
-- **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 50) slots per hour across every caller,
+- **Hourly cap.** `SAFE_REGISTRATION_PUBLIC_PER_HOUR` (default 200) slots per hour across every caller,
   one for each workspace registration, and one for each repair that will run a history backfill.
   Zero turns them off. Admin registration is not capped. The cap is read once per request before
   any Safe check, so once the hour is spent a request costs no gateway reads; a slot is still taken
   only after a Safe passes its check.
+- **Limit per caller.** `SAFE_REGISTRATION_PER_CALLER_PER_HOUR` (default 50) new registrations per
+  caller per hour, inside the cap, so one caller cannot spend the hour for everyone. A registration
+  takes the caller's slot first, then the cap's, and gives both back on any failure; a caller past
+  its limit never writes to the shared cap. Repairs take none of it: they only re-queue a Safe
+  registered before. Zero registers nothing, like the cap; set it to the cap to lift it.
+  The caller is the client IP the app's Vercel proxy forwards (`ClientIpHelper`):
+  `x-vercel-forwarded-for`, then the left-most `x-forwarded-for` entry. An IPv6 address counts by its
+  /64 network, since one subscriber usually holds a whole /64. Every request without a readable IP
+  shares one `unknown` caller. Trusting these headers relies on the API being reachable only with
+  the app's API key. `x-real-ip` and the socket address are not used: behind the proxy both name a
+  Vercel function, not the user.
 - **Admin removal sticks.** `DELETE /safes/:network/:address` sets `blocked`; only an admin add
   clears it.
 - **No orphan registrations.** If the first sync cannot be queued, the claim is released and the
   cap slot refunded, so the next open tries again.
 
 A backfill costs two Safe API budget units for most Safes, up to `SAFE_API_BACKFILL_HISTORY_PAGES + 1`.
-The transfer crawl costs RPC only.
+The transfer crawl costs RPC only. Backfills draw from the page share of `SAFE_API_BUDGET_GLOBAL_PER_HOUR`
+(`SAFE_API_BUDGET_PAGE_SHARE`, 80%), the same share the app's queue and history reads use. The defaults
+(750 units, 600 of them for pages) fit a full hour of registrations at two units each and leave about
+200 for those reads; raise the two together.
+
+## Monitoring
+
+On the API service's metrics (PrometheusStore -> admin-api `/metrics` -> Grafana):
+
+| Metric | What it says |
+| --- | --- |
+| `safe_registration_deferred_total{limit}` | Accounts answered `deferred`, by `cap` or `caller`. One per account, not per request |
+| `safe_registration_cap_used` | Slots of the global cap taken this UTC hour, repairs included. Read from Mongo |
+| `safe_registration_cap_limit`, `safe_registration_caller_limit` | The configured limits |
+| `safe_registration_unsynced{source, missing}` | Tracked Safes whose first sync has not finished, read from Mongo. `source`: `workspace`, `admin`, or `unknown` for Safes tracked before `source` existed. `missing`: `transfers` (crawl stopped, no creation block) or `history` (backfill incomplete: Safe API budget, 404); a Safe missing both counts in each |
+
+Alert on `increase(safe_registration_deferred_total{limit="cap"}[1h]) > 0` (real users were turned
+away), and for early warning on `safe_registration_cap_used / safe_registration_cap_limit > 0.8`. A
+rising `limit="caller"` with no `cap` means one caller is asking too much, not that the cap is short.
+The counter lives in process memory and the store keeps one snapshot per service, so it reads right
+while the API runs as one instance; the gauges read Mongo.
+
+`safe_registration_unsynced{source="workspace"}` normally stays near the number of Safes registered in
+the last few minutes, as a first sync takes minutes. Steady growth means first syncs are getting
+stuck, and `missing` says which part; the repair path retries each at most once a day, on its next
+open. Watch the trend rather than a fixed threshold: the baseline moves with the registration rate.
+`unknown` is the rollout backlog (see Rollout). It only shrinks as those Safes are opened, so it is
+not an alert.
+
+Logs, one line per request:
+
+- `Workspace Safe registrations deferred for this hour` - `caller`, `byCap`, `byCallerLimit`. Names
+  the caller behind a spent limit.
+- `Workspace track request without a readable client IP` - which forwarding headers were present
+  and the user agent. Should never appear behind the app's proxy: every such request shares the
+  `unknown` caller's limit, so alert on any.
 
 ## Repair
 

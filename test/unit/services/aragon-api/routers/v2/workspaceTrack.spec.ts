@@ -1,4 +1,6 @@
 import MainRouter from '@api/routers'
+import { UNKNOWN_CALLER } from '@helpers/clientIp'
+import logger from '@logger'
 import ErrorMiddleware from '@middlewares/error'
 import SafeRegistrationModule from '@modules/safe/safeRegistration'
 import { ISafeRegistrationStatus, NetworksEnum } from '@types'
@@ -61,6 +63,36 @@ describe('Workspace track route', () => {
       { network: NETWORK, address: SAFE },
       { network: NetworksEnum.ethereumMainnet, address: SAFE },
     ])
+  })
+
+  it('counts the registrations against the client IP the app forwards', async () => {
+    const body = { accounts: [{ network: NETWORK, address: SAFE }] }
+
+    await request()
+      .post('/v2/workspaces/track')
+      .set('x-vercel-forwarded-for', '203.0.113.7')
+      .set('x-forwarded-for', '198.51.100.9, 10.0.0.1')
+      .send(body)
+    await request().post('/v2/workspaces/track').set('x-forwarded-for', '198.51.100.9, 10.0.0.1').send(body)
+    await request().post('/v2/workspaces/track').send(body)
+
+    expect(ensure.getCalls().map(call => call.args[1])).to.deep.equal(['203.0.113.7', '198.51.100.9', UNKNOWN_CALLER])
+  })
+
+  it('warns when a request has no readable client IP, and only then', async () => {
+    const warn = sinon.stub(logger, 'warn') as unknown as sinon.SinonStub
+    const body = { accounts: [{ network: NETWORK, address: SAFE }] }
+
+    await request().post('/v2/workspaces/track').set('x-forwarded-for', '198.51.100.9').send(body)
+    expect(warn.notCalled).to.be.true
+
+    await request()
+      .post('/v2/workspaces/track')
+      .set('x-forwarded-for', 'garbage')
+      .set('user-agent', 'curl/8')
+      .send(body)
+    expect(warn.calledOnce).to.be.true
+    expect(warn.firstCall.args[1]).to.include({ vercelForwardedFor: false, forwardedFor: true, userAgent: 'curl/8' })
   })
 
   it('accepts 100 accounts', async () => {

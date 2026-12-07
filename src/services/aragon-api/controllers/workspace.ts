@@ -93,13 +93,16 @@ const WorkspaceController = {
     return { data }
   },
 
-  /** Register every Safe of the workspace not tracked yet. Idempotent, so the app calls it on each open. */
-  async track({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }) {
+  /**
+   * Register every Safe of the workspace not tracked yet. Idempotent, so the app calls it on each open.
+   * `caller` is who asked, as `ClientIpHelper.callerKey` gives it: new registrations count against its limit.
+   */
+  async track({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }, caller: string) {
     const accounts = WorkspaceAccountScope.normalize(rawAccounts).map(({ network, address }) => ({
       network,
       address: address as HexAddress,
     }))
-    return { data: await SafeRegistrationModule.ensure(accounts) }
+    return { data: await SafeRegistrationModule.ensure(accounts, caller) }
   },
 
   async getGovernances({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }) {

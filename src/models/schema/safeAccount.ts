@@ -197,6 +197,20 @@ export default class SafeAccount extends Model {
   }
 
   /** Synced: transfers crawled to the head and history backfilled to its full depth. */
+  /**
+   * Tracked Safes whose first sync has not finished, by how they were registered: how many miss the
+   * transfer stamp and how many the backfill stamp. A missing field counts as missing, like a null one.
+   * A full scan of the tracked rows, small enough to run at every metrics collection.
+   */
+  static async unsyncedCounts(): Promise<{ source: ISafeAccountSource | null; transfers: number; history: number }[]> {
+    const missing = (field: string) => ({ $sum: { $cond: [{ $eq: [{ $ifNull: [`$${field}`, null] }, null] }, 1, 0] } })
+    const rows: { _id: ISafeAccountSource | null; transfers: number; history: number }[] = await this.aggregate([
+      { $match: { tracked: true, $or: [{ transfersSyncedAt: null }, { historyBackfilledAt: null }] } },
+      { $group: { _id: '$source', transfers: missing('transfersSyncedAt'), history: missing('historyBackfilledAt') } },
+    ])
+    return rows.map(({ _id, transfers, history }) => ({ source: _id ?? null, transfers, history }))
+  }
+
   static isSynced(row: Pick<SafeAccount, 'transfersSyncedAt' | 'historyBackfilledAt'>): boolean {
     return row.transfersSyncedAt != null && row.historyBackfilledAt != null
   }

@@ -469,7 +469,7 @@ describe('Safe tracking', function () {
     const account = { network, address: safeAddress }
     const queued = (queue: EnumQueueName) => sent.filter(message => message.queue === queue)
 
-    const [first] = (await WorkspaceController.track({ accounts: [account] })).data
+    const [first] = (await WorkspaceController.track({ accounts: [account] }, '203.0.113.7')).data
     expect(first).to.deep.equal({ ...account, status: ISafeRegistrationStatus.registered })
     expect(await Models.SafeAccount.findTracked(network, safeAddress)).to.include({
       source: ISafeAccountSource.workspace,
@@ -493,7 +493,7 @@ describe('Safe tracking', function () {
       { address: safeAddress, network, native: true },
     ])
 
-    const [again] = (await WorkspaceController.track({ accounts: [account] })).data
+    const [again] = (await WorkspaceController.track({ accounts: [account] }, '203.0.113.7')).data
     expect(again.status).to.equal(ISafeRegistrationStatus.tracked)
     expect(queued(EnumQueueName.safeTrack)).to.have.length(1)
   })

@@ -318,6 +318,36 @@ describe('Module: blockchainLogCrawler', () => {
       expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: -1 })
     })
 
+    it('crawls on the next run after a run stopped on an unreadable head', async () => {
+      const crawler = new BlockchainLogCrawler(crawlerConfig)
+
+      sandbox.stub(crawler, 'getServiceStartBlock').resolves({ block: 100, isExisting: true })
+      sandbox
+        .stub(Web3Helper, 'getBlockNumber')
+        .onCall(0)
+        .resolves(100)
+        .onCall(1)
+        .resolves(-1)
+        .onCall(2)
+        .resolves(100)
+        .onCall(3)
+        .resolves(105)
+      sandbox.stub(crawler, 'getOffsetToBlockNumber').callsFake((block: number) => block)
+      // A small gap near the head picks a strategy that, unlike a batch, never clears `shutdown` itself.
+      sandbox.stub(crawler, 'getStrategyBySituation').returns(ICrawStrategy.getLogsWithoutTopics)
+      const getLogs = sandbox.stub(crawler, 'getLogsWithoutTopics').resolves({ logs: [], toBlock: 105 })
+      const saveProgress = sandbox.stub(crawler, 'onSaveProgress').resolves()
+
+      await crawler.crawl()
+      expect(crawler['crawlSetting'].shutdown).to.be.true
+
+      await crawler.crawl()
+
+      expect(getLogs.calledOnce).to.be.true
+      expect(saveProgress.calledOnceWith(105)).to.be.true
+      expect(crawler['crawlSetting'].shutdown).to.be.false
+    })
+
     it('does not stop when a readable head is behind the saved block', async () => {
       const crawler = new BlockchainLogCrawler(crawlerConfig)
 
