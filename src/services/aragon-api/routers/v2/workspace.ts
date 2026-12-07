@@ -50,6 +50,10 @@ const WorkspaceRouter = {
     ctx.body = await WorkspaceController.getTodo(await readRequest(ctx, WorkspaceSchema.todo))
   },
 
+  async track(ctx: RouterContext) {
+    ctx.body = await WorkspaceController.track(await readRequest(ctx, WorkspaceSchema.track))
+  },
+
   router(): Router {
     const router = new Router()
     router.get('/suggestions/:address', WorkspaceRouter.getSuggestions)
@@ -60,6 +64,24 @@ const WorkspaceRouter = {
     router.post('/query/proposals', WorkspaceRouter.getProposals)
     router.post('/query/members', WorkspaceRouter.getMembers)
     router.post('/query/todo', WorkspaceRouter.getTodo)
+
+    /**
+     * @api {post} /workspaces/track Register the Safes of a workspace for tracking
+     * @apiName WorkspaceTrack
+     * @apiGroup Workspace
+     * @apiDescription Idempotent. Called when a workspace is opened, with its accounts. Each Safe not yet
+     * tracked is checked onchain and registered, which queues its first sync: owners, Safe
+     * transactions, transfers and assets. One status per account, in request order: `dao`, `tracked`,
+     * `registered`, `deferred` (the hourly cap is reached - ask again after `retryAfter` seconds; answered
+     * before the Safe check, so an address that is not a Safe gets it too while the cap is spent),
+     * `unsupported` (not a Safe, a chain with no Safe service, or a Safe an admin removed) or
+     * `unavailable` (the check or the queue failed - ask again on the next open).
+     *
+     * Registration is not instant: assets coverage stays `unverified` until the first transfer crawl
+     * reaches the chain head, and transactions coverage until the history backfill completes too. A
+     * DAO's Safe keeps its pending queue's status meanwhile, with `stale: true`.
+     */
+    router.post('/track', WorkspaceRouter.track)
     return router
   },
 }

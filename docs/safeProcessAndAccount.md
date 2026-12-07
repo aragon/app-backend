@@ -281,6 +281,12 @@ This is also the missing registration trigger for owner indexing: `AddedOwner` /
 matched network-wide, but `safeBodyMembers` drops every Safe that is not a body, so a standalone
 Safe is never indexed today. Registration makes it tracked.
 
+> **Status.** The collection is `SafeAccount`. Workspaces live in the browser, so the backend never
+> sees one being edited; instead the app calls `POST /v2/workspaces/track` whenever a workspace is
+> opened, and that registers each Safe in it not tracked yet. Admins keep `POST/DELETE
+> /safes/:network/:address`; an admin removal sticks against workspace registration. See
+> [`safeWorkspaceRegistration.md`](./safeWorkspaceRegistration.md).
+
 ## B2. Members
 
 `SafeMember` is already account-shaped — `(network, safeAddress, memberAddress)` with no DAO field —

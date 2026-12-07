@@ -21,13 +21,16 @@ const SafeTrackingModule = {
     config: [{ abi: SafeNativeEvents.abi, handler: DaoTransferHandler.incomingNativeDeposits }],
   },
 
-  async start({ network, address }: IQueueSafeTrack): Promise<void> {
+  /** Every step is safe to repeat, so a repair runs the same path; only the backfill is skipped when done. */
+  async start({ network, address, repair }: IQueueSafeTrack): Promise<void> {
     // The Safe can be removed before this job runs.
-    if (!(await Models.SafeAccount.findTracked(network, address))) return
+    const row = await Models.SafeAccount.findTracked(network, address)
+    if (!row) return
     await SafeBodyMembersModule.seedSafe(network, address)
     // A Safe that was a DAO body before it was registered already has its executions stored.
     await SafeNativeTransfersModule.sync(network, address)
-    await SafeDaoAssociationsModule.queueBackfill(network, address, true)
+    // Not `historyFetchedAt`: any one-page poll moves it, so it does not prove the backfill ran.
+    if (!repair || !row.historyBackfilledAt) await SafeDaoAssociationsModule.queueBackfill(network, address, true)
     await SafeTrackingModule.queueTransfers(network, address, true)
   },
 

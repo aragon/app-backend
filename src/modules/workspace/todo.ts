@@ -191,7 +191,13 @@ const WorkspaceTodo = {
     memberAddress: HexAddress,
   ): Promise<{ transactions: IWorkspaceTodoTransaction[]; coverage: IWorkspaceCoverage[] }> {
     if (accounts.length === 0) return { transactions: [], coverage: [] }
-    const { coverage: tracking, stale, tracked } = await WorkspacePendingTransactions.coverage(accounts)
+    const {
+      coverage: tracking,
+      stale,
+      tracked,
+    } = await WorkspacePendingTransactions.coverage(accounts, {
+      transfers: false,
+    })
     const coverage = tracking.map(item => ({ ...item, resource: 'todo' as const }))
     if (tracked.length === 0) return { transactions: [], coverage }
 

@@ -85,6 +85,49 @@ describe('Module: SafeTracking', () => {
     ])
   })
 
+  describe('repair', () => {
+    const queues = () => send.getCalls().map(call => call.args[0])
+
+    it('seeds missing owners and crawls transfers again without a second backfill once one completed', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date())
+
+      await SafeTrackingModule.start({ ...params, repair: true })
+
+      expect(await Models.SafeMember.countDocuments({ network: NETWORK, safeAddress: SAFE })).to.equal(2)
+      expect(queues()).to.deep.equal([EnumQueueName.daoTransactions, EnumQueueName.daoAssets])
+    })
+
+    for (const [state, stampHistory] of [
+      ['was never stored', false],
+      ['was read only by a one-page poll', true],
+    ] as const) {
+      it(`backfills a Safe whose history ${state}`, async () => {
+        await Models.SafeAccount.track(NETWORK, SAFE)
+        if (stampHistory) {
+          await Models.SafeAccount.stamp(Models.SafeAccount.buildId(NETWORK, SAFE), 'historyFetchedAt', Date.now())
+        }
+
+        await SafeTrackingModule.start({ ...params, repair: true })
+
+        expect(queues()).to.deep.equal([
+          EnumQueueName.safeRefresh,
+          EnumQueueName.daoTransactions,
+          EnumQueueName.daoAssets,
+        ])
+      })
+    }
+
+    it('keeps the backfill on a first sync even when one completed', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date())
+
+      await SafeTrackingModule.start(params)
+
+      expect(queues()[0]).to.equal(EnumQueueName.safeRefresh)
+    })
+  })
+
   it('does not seed or queue an unknown Safe', async () => {
     await SafeTrackingModule.start(params)
 

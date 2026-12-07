@@ -1,0 +1,502 @@
+import config from '@config'
+import { Models } from '@dbModels'
+import RabbitMQHelper from '@helpers/rabbitMQ'
+import logger from '@logger'
+import SafeRegistrationModule from '@modules/safe/safeRegistration'
+import {
+  EnumQueueName,
+  type HexAddress,
+  IPluginInterfaceType,
+  IPluginStatus,
+  ISafeAccountSource,
+  ISafeErrorCode,
+  ISafeReadKind,
+  ISafeRegistrationStatus,
+  NetworksEnum,
+} from '@types'
+import { expect } from 'chai'
+import * as sinon from 'sinon'
+
+const NETWORK = NetworksEnum.ethereumSepolia
+const SAFE = '0xd84C233A7D1578021d21E39785439bEdDB165F3D' as HexAddress
+const OTHER_SAFE = '0x1111111111111111111111111111111111111111' as HexAddress
+const DAO = '0x3333333333333333333333333333333333333333' as HexAddress
+const NOW = new Date('2026-12-02T10:15:00Z').getTime()
+
+type Reply = Record<string, unknown> | ((params: any) => Record<string, unknown>)
+
+describe('Module: SafeRegistration', () => {
+  let sandbox: sinon.SinonSandbox
+  let clock: sinon.SinonFakeTimers
+  let send: sinon.SinonStub
+  let reply: Reply
+  let queueError: Error | null
+  let cap: number
+
+  const sent = (queue: EnumQueueName) => send.getCalls().filter(call => call.args[0] === queue)
+  const capUsed = async () =>
+    (await Models.SafeCache.findOne({ id: Models.SafeCache.registrationBudgetId(NOW) }).lean())?.count ?? 0
+  const row = (address: HexAddress = SAFE) =>
+    Models.SafeAccount.findOne({ id: Models.SafeAccount.buildId(NETWORK, address) }).lean()
+  /** Both sync stamps, as a complete first sync leaves them. */
+  const markSyncedFor = async (address: HexAddress) => {
+    await Models.SafeAccount.markTransfersSynced(NETWORK, address, new Date(NOW))
+    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, address), new Date(NOW))
+  }
+  const markSynced = () => markSyncedFor(SAFE)
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox()
+    clock = sandbox.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    for (const level of ['info', 'verbose', 'debug', 'warn', 'error'] as const) sandbox.stub(logger, level)
+    reply = { address: SAFE, owners: [SAFE], threshold: 1 }
+    queueError = null
+    cap = config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR
+    send = sandbox.stub(RabbitMQHelper, 'sendMessage').callsFake(async (queue, message: any) => {
+      if (queue === EnumQueueName.safeRead) return typeof reply === 'function' ? reply(message.params) : reply
+      if (queue === EnumQueueName.safeTrack && queueError) throw queueError
+      return undefined
+    })
+  })
+
+  afterEach(() => {
+    config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = cap
+    clock.restore()
+    sandbox.restore()
+  })
+
+  it('answers nothing for no accounts', async () => {
+    expect(await SafeRegistrationModule.ensure([])).to.deep.equal([])
+    expect(send.notCalled).to.be.true
+  })
+
+  it('registers a new Safe and queues its first sync once', async () => {
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(result).to.deep.equal({ network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.registered })
+    expect(sent(EnumQueueName.safeRead)[0].args[1].params).to.include({
+      network: NETWORK,
+      address: SAFE,
+      kind: ISafeReadKind.info,
+    })
+    expect(sent(EnumQueueName.safeTrack).map(call => call.args.slice(1))).to.deep.equal([
+      [
+        // Repair mode: it backfills only when no backfill completed, which for a new Safe is always.
+        { id: `safe-track-${NETWORK}-${SAFE}-repair`, params: { network: NETWORK, address: SAFE, repair: true } },
+        { throwOnError: true },
+      ],
+    ])
+    expect(await row()).to.include({ tracked: true, blocked: false, source: ISafeAccountSource.workspace })
+    expect((await row())?.lastSeenAt).to.deep.equal(new Date(NOW))
+    expect(await capUsed()).to.equal(1)
+  })
+
+  it('answers a DAO, a tracked Safe and a removed Safe without a check, keeping the order', async () => {
+    await Models.Dao.create({
+      address: DAO,
+      network: NETWORK,
+      transactionHash: '0xdao',
+      blockNumber: 1,
+      creatorAddress: DAO,
+    })
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    await markSynced()
+    await Models.SafeAccount.track(NETWORK, OTHER_SAFE)
+    await Models.SafeAccount.untrack(NETWORK, OTHER_SAFE)
+
+    const results = await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: OTHER_SAFE },
+      { network: NETWORK, address: DAO },
+      { network: NETWORK, address: SAFE },
+    ])
+
+    expect(results.map(result => [result.address, result.status])).to.deep.equal([
+      [OTHER_SAFE, ISafeRegistrationStatus.unsupported],
+      [DAO, ISafeRegistrationStatus.dao],
+      [SAFE, ISafeRegistrationStatus.tracked],
+    ])
+    expect(send.notCalled).to.be.true
+    expect(await capUsed()).to.equal(0)
+    expect((await row(SAFE))?.lastSeenAt).to.deep.equal(new Date(NOW))
+    expect((await row(OTHER_SAFE))?.lastSeenAt).to.be.null
+  })
+
+  describe('a Safe a DAO uses', () => {
+    beforeEach(async () => {
+      await Models.Plugin.create({
+        address: SAFE,
+        daoAddress: DAO,
+        network: NETWORK,
+        transactionHash: '0xplugin',
+        blockNumber: 1,
+        interfaceType: IPluginInterfaceType.safe,
+        status: IPluginStatus.installed,
+        isSupported: true,
+        isProcess: true,
+        isBody: false,
+      })
+    })
+
+    it('goes through the Safe check and the cap like any Safe, its completed backfill kept by repair mode', async () => {
+      // Its DAO association already backfilled its history.
+      await Models.SafeAccount.ensure(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result).to.deep.equal({ network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.registered })
+      expect(sent(EnumQueueName.safeRead)).to.have.length(1)
+      expect(await capUsed()).to.equal(1)
+      expect(sent(EnumQueueName.safeTrack).map(call => call.args[1])).to.deep.equal([
+        { id: `safe-track-${NETWORK}-${SAFE}-repair`, params: { network: NETWORK, address: SAFE, repair: true } },
+      ])
+    })
+
+    it('is refused when the Safe check says it is not a Safe, whatever its DAO says', async () => {
+      reply = { safeError: { code: ISafeErrorCode.notFound, error: 'not a Safe', status: 404 } }
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.unsupported)
+      expect(await row()).to.be.null
+      expect(await capUsed()).to.equal(0)
+      expect(sent(EnumQueueName.safeTrack)).to.have.length(0)
+    })
+
+    it('is deferred past the cap, whatever its DAO says', async () => {
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.deferred)
+      expect(await row()).to.be.null
+    })
+  })
+
+  describe('repair of a tracked Safe whose first sync did not finish', () => {
+    const repairs = () => sent(EnumQueueName.safeTrack).filter(call => call.args[1].params.repair)
+    const later = (hours: number) => clock.tick(hours * 60 * 60 * 1000)
+
+    it('queues the first sync again in repair mode, at most once a day, and still answers tracked', async () => {
+      // An admin registration from before the sync stamp existed: never seen by a workspace.
+      await Models.SafeAccount.track(NETWORK, SAFE)
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result).to.deep.equal({ network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.tracked })
+      expect(repairs().map(call => call.args.slice(1))).to.deep.equal([
+        [
+          { id: `safe-track-${NETWORK}-${SAFE}-repair`, params: { network: NETWORK, address: SAFE, repair: true } },
+          { throwOnError: true },
+        ],
+      ])
+      expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+      // No backfill ever completed, so the repair will run one and takes a slot of the cap.
+      expect(await capUsed()).to.equal(1)
+
+      later(25)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(2)
+    })
+
+    it('repairs only the transfers of a Safe whose backfill completed, without a slot of the cap', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(NETWORK, SAFE), new Date(NOW))
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(repairs()).to.have.length(1)
+      expect(await capUsed()).to.equal(0)
+    })
+
+    it('repairs a Safe whose transfers synced but whose backfill never completed', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.markTransfersSynced(NETWORK, SAFE, new Date(NOW))
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(repairs()).to.have.length(1)
+      expect(await capUsed()).to.equal(1)
+    })
+
+    it('holds a repair that needs a backfill while the cap is reached, and runs it on a later open the same day', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(0)
+      expect((await row())?.lastSeenAt).to.be.null
+
+      config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 1
+      later(1)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(repairs()).to.have.length(1)
+    })
+
+    it('gives a Safe it just registered a day to finish its first sync', async () => {
+      // The registration itself is queued in repair mode, so count the sync jobs after it.
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(sent(EnumQueueName.safeTrack)).to.have.length(1)
+
+      later(2)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(sent(EnumQueueName.safeTrack)).to.have.length(1)
+
+      later(23)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      expect(sent(EnumQueueName.safeTrack)).to.have.length(2)
+    })
+
+    it('leaves a synced Safe alone', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await markSynced()
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(send.notCalled).to.be.true
+    })
+
+    it('still answers when the repair cannot be queued', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      queueError = new Error('broker down')
+
+      const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(result.status).to.equal(ISafeRegistrationStatus.tracked)
+      expect((logger.warn as sinon.SinonStub).calledWithMatch('Unable to queue the repair of an unsynced Safe')).to.be
+        .true
+    })
+
+    it('releases the claim and the slot when the repair cannot be queued, so the next open retries', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      queueError = new Error('broker down')
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect((await row())?.lastSeenAt).to.be.null
+      expect(await capUsed()).to.equal(0)
+
+      queueError = null
+      later(1)
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect(repairs()).to.have.length(2)
+      expect((await row())?.lastSeenAt?.getTime()).to.equal(Date.now())
+    })
+
+    it('puts back the stamp of a Safe seen before when the repair cannot be queued', async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      const seenBefore = new Date(NOW - 2 * 24 * 60 * 60 * 1000)
+      await Models.SafeAccount.updateOne(
+        { id: Models.SafeAccount.buildId(NETWORK, SAFE) },
+        { $set: { lastSeenAt: seenBefore } },
+      )
+      queueError = new Error('broker down')
+
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+      expect((await row())?.lastSeenAt).to.deep.equal(seenBefore)
+    })
+  })
+
+  it('answers a chain with no Safe service without a check', async () => {
+    const [result] = await SafeRegistrationModule.ensure([{ network: NetworksEnum.citreaMainnet, address: SAFE }])
+
+    expect(result).to.deep.equal({
+      network: NetworksEnum.citreaMainnet,
+      address: SAFE,
+      status: ISafeRegistrationStatus.unsupported,
+      error: { code: ISafeErrorCode.unsupportedChain },
+    })
+    expect(send.notCalled).to.be.true
+  })
+
+  it('answers an address that is not a Safe as unsupported and stores nothing', async () => {
+    reply = { safeError: { code: ISafeErrorCode.notFound, error: 'not a Safe', status: 404 } }
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(result).to.deep.equal({
+      network: NETWORK,
+      address: SAFE,
+      status: ISafeRegistrationStatus.unsupported,
+      error: { code: ISafeErrorCode.notFound },
+    })
+    expect(await row()).to.be.null
+    expect(sent(EnumQueueName.safeTrack)).to.have.length(0)
+    expect(await capUsed()).to.equal(0)
+  })
+
+  it('answers a rate-limited check as unavailable with its retry time', async () => {
+    reply = { safeError: { code: ISafeErrorCode.rateLimited, error: 'slow down', status: 429, retryAfter: 30 } }
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(result).to.deep.equal({
+      network: NETWORK,
+      address: SAFE,
+      status: ISafeRegistrationStatus.unavailable,
+      error: { code: ISafeErrorCode.rateLimited },
+      retryAfter: 30,
+    })
+    expect(await row()).to.be.null
+  })
+
+  it('answers an unexpected failure as unavailable and keeps the other accounts', async () => {
+    reply = params => {
+      if (params.address === OTHER_SAFE) throw new Error('boom')
+      return { address: params.address, owners: [SAFE], threshold: 1 }
+    }
+
+    const results = await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: OTHER_SAFE },
+      { network: NETWORK, address: SAFE },
+    ])
+
+    expect(results.map(result => result.status)).to.deep.equal([
+      ISafeRegistrationStatus.unavailable,
+      ISafeRegistrationStatus.registered,
+    ])
+    expect(await row(OTHER_SAFE)).to.be.null
+  })
+
+  it('defers registrations past the hourly cap until the next hour', async () => {
+    config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 1
+
+    const results = await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: SAFE },
+      { network: NETWORK, address: OTHER_SAFE },
+    ])
+
+    const deferred = results.find(result => result.status === ISafeRegistrationStatus.deferred)
+    expect(results.filter(result => result.status === ISafeRegistrationStatus.registered)).to.have.length(1)
+    // 10:15 -> 11:00
+    expect(deferred?.retryAfter).to.equal(45 * 60)
+    expect((await row(deferred!.address as HexAddress))?.tracked ?? false).to.be.false
+    expect(sent(EnumQueueName.safeTrack)).to.have.length(1)
+  })
+
+  it('registers nothing when the cap is zero, without a Safe check', async () => {
+    config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 0
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(result.status).to.equal(ISafeRegistrationStatus.deferred)
+    expect(await row()).to.be.null
+    expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+  })
+
+  it('defers every account once the hour is spent, without a Safe check, and still answers the others', async () => {
+    config.SAFE_API.REGISTRATION_PUBLIC_PER_HOUR = 1
+    await Models.SafeCache.consumeBudget(Models.SafeCache.registrationBudgetId(NOW), 1, NOW)
+    await Models.SafeAccount.track(NETWORK, OTHER_SAFE)
+    await markSyncedFor(OTHER_SAFE)
+
+    const results = await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: SAFE },
+      { network: NETWORK, address: OTHER_SAFE },
+    ])
+
+    expect(results).to.deep.equal([
+      { network: NETWORK, address: SAFE, status: ISafeRegistrationStatus.deferred, retryAfter: 45 * 60 },
+      { network: NETWORK, address: OTHER_SAFE, status: ISafeRegistrationStatus.tracked },
+    ])
+    expect(sent(EnumQueueName.safeRead)).to.have.length(0)
+    expect(await capUsed()).to.equal(1)
+  })
+
+  it('reads the cap once per request, and not at all when no account needs a check', async () => {
+    const isCapSpent = sandbox.spy(SafeRegistrationModule, '_isCapSpent')
+
+    await SafeRegistrationModule.ensure([
+      { network: NETWORK, address: SAFE },
+      { network: NETWORK, address: OTHER_SAFE },
+    ])
+    expect(isCapSpent.calledOnce).to.be.true
+
+    isCapSpent.resetHistory()
+    await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+    expect(isCapSpent.notCalled).to.be.true
+  })
+
+  it('answers tracked and refunds the cap when another request registered the Safe first', async () => {
+    // The other request lands between this one's check and its claim.
+    const claim = sandbox.stub(Models.SafeAccount, 'claim').callsFake(async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      return false
+    })
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(claim.calledOnce).to.be.true
+    expect(result.status).to.equal(ISafeRegistrationStatus.tracked)
+    expect(sent(EnumQueueName.safeTrack)).to.have.length(0)
+    expect(await capUsed()).to.equal(0)
+  })
+
+  it('answers unsupported when an admin removed the Safe during the check', async () => {
+    sandbox.stub(Models.SafeAccount, 'claim').callsFake(async () => {
+      await Models.SafeAccount.track(NETWORK, SAFE)
+      await Models.SafeAccount.untrack(NETWORK, SAFE)
+      return false
+    })
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(result.status).to.equal(ISafeRegistrationStatus.unsupported)
+  })
+
+  it('hands the Safe back and refunds the cap when its first sync cannot be queued', async () => {
+    queueError = new Error('broker down')
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(result).to.deep.equal({
+      network: NETWORK,
+      address: SAFE,
+      status: ISafeRegistrationStatus.unavailable,
+      error: { code: ISafeErrorCode.connectionError },
+    })
+    expect(await row()).to.include({ tracked: false, blocked: false })
+    expect(await capUsed()).to.equal(0)
+
+    queueError = null
+    const [retried] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+    expect(retried.status).to.equal(ISafeRegistrationStatus.registered)
+  })
+
+  it('answers even when marking tracked Safes as seen fails', async () => {
+    await Models.SafeAccount.track(NETWORK, SAFE)
+    await markSynced()
+    const touch = sandbox.stub(Models.SafeAccount, 'touch').rejects(new Error('database down'))
+
+    const [result] = await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+
+    expect(touch.calledOnce).to.be.true
+    expect(result.status).to.equal(ISafeRegistrationStatus.tracked)
+  })
+
+  describe('register', () => {
+    it('registers as admin, lifting a removal, and re-queues a tracked Safe', async () => {
+      await SafeRegistrationModule.ensure([{ network: NETWORK, address: SAFE }])
+      await Models.SafeAccount.untrack(NETWORK, SAFE)
+
+      await SafeRegistrationModule.register({ network: NETWORK, address: SAFE })
+      await SafeRegistrationModule.register({ network: NETWORK, address: SAFE })
+
+      expect(await row()).to.include({ tracked: true, blocked: false, source: ISafeAccountSource.admin })
+      expect(sent(EnumQueueName.safeTrack)).to.have.length(3)
+      expect(await capUsed()).to.equal(1)
+    })
+
+    it('throws for an address that is not a Safe before writing anything', async () => {
+      reply = { safeError: { code: ISafeErrorCode.notFound, error: 'not a Safe', status: 404 } }
+
+      await expect(SafeRegistrationModule.register({ network: NETWORK, address: SAFE })).to.be.rejected
+
+      expect(await row()).to.be.null
+    })
+  })
+})

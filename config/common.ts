@@ -699,6 +699,10 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       NEXT_NONCE_SCAN_LIMIT: utils.configParser(sourceConfig, 'number', 'SAFE_API_NEXT_NONCE_SCAN_LIMIT', 100),
       BACKFILL_HISTORY_PAGES: utils.configParser(sourceConfig, 'number', 'SAFE_API_BACKFILL_HISTORY_PAGES', 5),
       BACKFILL_PAGE_SIZE: utils.configParser(sourceConfig, 'number', 'SAFE_API_BACKFILL_PAGE_SIZE', 100),
+      // New Safes a workspace may register per hour, globally. Each one costs a full-depth backfill -
+      // two budget units for most Safes, up to `BACKFILL_HISTORY_PAGES + 1` - and a transfer crawl
+      // from its creation block. Zero turns workspace registration off; admin registration is uncapped.
+      REGISTRATION_PUBLIC_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_REGISTRATION_PUBLIC_PER_HOUR', 50),
       MAX_PAGE_SIZE: utils.configParser(sourceConfig, 'number', 'SAFE_API_MAX_PAGE_SIZE', 100),
     },
 
