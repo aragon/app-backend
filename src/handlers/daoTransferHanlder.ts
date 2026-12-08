@@ -1,5 +1,7 @@
 import { EIP7708_TRANSFER_LOG_ADDRESS } from '@config'
+import { Models } from '@dbModels'
 import RabbitMQHelper from '@helpers/rabbitMQ'
+import Web3Utils from '@helpers/web3Utils'
 import logger from '@logger'
 import DaoOrSafe from '@modules/daoOrSafe'
 import { ProxyToken } from '@modules/proxyToken'
@@ -15,6 +17,23 @@ export const DaoTransferHandler = {
       id: `${info.network}-${daoAddress}-${tokenAddress}`,
       params: { address: daoAddress, network: info.network, tokenAddress },
     }),
+
+  /**
+   * A transfer of a registered Safe that was not saved stops its crawl: the crawler keeps the progress it had
+   * before this range and the queue retries the job, so the Safe's sync stamps never cover a skipped transfer.
+   * A token marked spam is skipped on purpose, and a DAO's crawl keeps skipping a transfer it could not save.
+   * The error names nothing: the crawler sorts errors by their text, and an address could read as one it retries.
+   */
+  _stopOnUnsavedSafeTransfer: async (holder: HexAddress, info: ILogInfo) => {
+    if (await Models.Dao.findByAddress(holder, info.network)) return
+    const address = Web3Utils.parseAddress(info.address) || info.address
+    if ((await Models.Token.findExistingLog({ address, network: info.network }))?.isSpam) return
+    logger.warn(
+      'Safe transfer not saved, stopping its crawl',
+      llo({ holder, network: info.network, tokenAddress: info.address, txHash: info.transactionHash }),
+    )
+    throw new Error('A transfer of a registered Safe was not saved')
+  },
 
   _queueNativeAssetSync: (daoAddress: HexAddress, info: ILogInfo) =>
     RabbitMQHelper.sendMessage(EnumQueueName.daoAssets, {
@@ -48,7 +67,7 @@ export const DaoTransferHandler = {
       )
 
       const transferData = processor.prepareTransferData(parsedEvent, info)
-      await processor.save(transferData)
+      if (!(await processor.save(transferData))) await DaoTransferHandler._stopOnUnsavedSafeTransfer(daoAddress, info)
       await DaoTransferHandler._queueTokenAssetSync(daoAddress, info.address, info)
     }
   },
@@ -107,7 +126,7 @@ export const DaoTransferHandler = {
       )
 
       const transferData = processor.prepareTransferData(parsedEvent, info)
-      await processor.save(transferData)
+      if (!(await processor.save(transferData))) await DaoTransferHandler._stopOnUnsavedSafeTransfer(daoAddress, info)
       await DaoTransferHandler._queueTokenAssetSync(daoAddress, info.address, info)
     }
   },

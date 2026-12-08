@@ -13,6 +13,7 @@ import BottleneckModule from '@modules/bottleneck'
 import ProviderModule from '@modules/provider'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
+import WorkspacePendingTransactions from '@modules/workspace/pendingTransactions'
 import { WORKSPACE_TODO_LIMIT } from '@modules/workspace/todo'
 import { BaseGovernance, MemberGovernanceFactory } from '@src/governance'
 import { SafeGateway } from '@services/aragon-gateway/safe'
@@ -28,8 +29,10 @@ import {
   IPluginInterfaceType,
   IPluginStatus,
   type IQueueSafeRead,
+  ISafeAccountSource,
   ISafeErrorCode,
   ISafeReadKind,
+  ISafeRegistrationStatus,
   ISafeSource,
   ISafeTransactionState,
   ISettingStatus,
@@ -121,6 +124,13 @@ const createApp = () => {
   const router = MainRouter.router()
   app.use(router.routes()).use(router.allowedMethods())
   return app
+}
+
+/** Both sync stamps: transfers crawled to the head and history backfilled, as a complete first sync leaves them. */
+const markSynced = async (network: NetworksEnum, address: string) => {
+  await Models.SafeAccount.markTransfersSynced(network, address as `0x${string}`, new Date())
+  await Models.SafeAccount.markAssetsSynced(network, address as `0x${string}`, new Date())
+  await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(network, address), new Date())
 }
 
 describe('Module: Workspace', () => {
@@ -553,7 +563,39 @@ describe('Module: Workspace', () => {
 
     expect(await Models.Plugin.countDocuments({ address: SCOPE[0].address })).to.equal(0)
     expect(result.data.map(item => item.id)).to.deep.equal([pending.id])
-    expect(result.coverage[0]).to.include({ source: 'safe', status: 'available' })
+    // Its transfers are not indexed until the first transfer crawl reaches the head.
+    expect(result.coverage[0]).to.include({ source: 'safe', status: 'unverified' })
+
+    await markSynced(SCOPE[0].network, SCOPE[0].address)
+    const synced = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
+    expect(synced.coverage[0]).to.include({ source: 'safe', status: 'available' })
+  })
+
+  it('reports a registered Safe whose backfill stopped at the page cap as partial', async () => {
+    sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const { network, address } = SCOPE[0]
+    const id = Models.SafeAccount.buildId(network, address)
+    const transactions = async () =>
+      (await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))).coverage[0]
+    await Models.SafeAccount.track(network, address)
+
+    // Truncated history does not lift a Safe whose transfers are still crawling out of `unverified`.
+    await Models.SafeAccount.markHistoryBackfilled(id, new Date(), true)
+    expect(await transactions()).to.include({ source: 'safe', status: 'unverified' })
+
+    await Models.SafeAccount.markTransfersSynced(network, address, new Date())
+    await Models.SafeAccount.markAssetsSynced(network, address, new Date())
+    expect(await transactions()).to.include({ source: 'safe', status: 'partial' })
+    const result = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
+    expect(result.partial).to.equal(true)
+
+    // The to-do list holds pending rows only, which the history cap does not cut.
+    const todo = await WorkspacePendingTransactions.coverage([SCOPE[0]], { transfers: false })
+    expect(todo.coverage[0]).to.include({ source: 'safe', status: 'available' })
+
+    // A later backfill that reaches the end of the history makes it whole again.
+    await Models.SafeAccount.markHistoryBackfilled(id, new Date(Date.now() + 1000), false)
+    expect(await transactions()).to.include({ source: 'safe', status: 'available' })
   })
 
   it('keeps a pending Safe that belongs to an installed DAO process', async () => {
@@ -573,7 +615,36 @@ describe('Module: Workspace', () => {
     const result = await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))
 
     expect(result.data.map(item => item.id)).to.deep.equal([pending.id])
+    // A DAO's Safe keeps the status it always had, from its pending queue, synced transfers or not.
     expect(result.coverage[0]).to.include({ source: 'safe', status: 'available' })
+
+    // Registered by a workspace, its queue fresh and its first transfer crawl still running: still
+    // available, marked stale until the transfers reach the head - and that queues no queue pull.
+    const id = Models.SafeAccount.buildId(SCOPE[0].network, SCOPE[0].address)
+    await Models.SafeAccount.updateOne(
+      { id },
+      { $set: { tracked: true, blocked: false, queueFetchedAt: new Date(), queueComplete: true } },
+    )
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const read = async () =>
+      (await WorkspaceController.getTransactions(await request('transactions', { accounts: [SCOPE[0]] }))).coverage[0]
+
+    expect(await read()).to.deep.equal({
+      account: SCOPE[0],
+      resource: 'transactions',
+      source: 'safe',
+      status: 'available',
+      stale: true,
+    })
+    expect(send.called).to.be.false
+
+    await markSynced(SCOPE[0].network, SCOPE[0].address)
+    expect(await read()).to.deep.equal({
+      account: SCOPE[0],
+      resource: 'transactions',
+      source: 'safe',
+      status: 'available',
+    })
   })
 
   it('reports a Safe process on citrea as unsupported without queuing a refresh', async () => {
@@ -606,6 +677,8 @@ describe('Module: Workspace', () => {
       tracked: true,
       queueFetchedAt: new Date(),
       queueComplete: false,
+      transfersSyncedAt: new Date(),
+      historyBackfilledAt: new Date(),
     })
     const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
 
@@ -628,6 +701,9 @@ describe('Module: Workspace', () => {
       address: dao.address,
       creatorAddress: B,
     })
+    const E = { network: BASE, address: TOKEN }
+    // Every Safe but E has its transfers indexed, so only the queue decides their coverage.
+    const transfersSyncedAt = new Date()
     await Models.SafeAccount.create([
       {
         id: Models.SafeAccount.buildId(SCOPE[0].network, SCOPE[0].address),
@@ -636,6 +712,8 @@ describe('Module: Workspace', () => {
         safeAddress: SCOPE[0].address,
         queueFetchedAt: new Date(),
         queueComplete: true,
+        transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(SCOPE[1].network, SCOPE[1].address),
@@ -644,6 +722,8 @@ describe('Module: Workspace', () => {
         safeAddress: SCOPE[1].address,
         queueFetchedAt: new Date(),
         queueComplete: false,
+        transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(C.network, C.address),
@@ -652,18 +732,30 @@ describe('Module: Workspace', () => {
         safeAddress: C.address,
         queueFetchedAt: new Date(Date.now() - config.SAFE_API.QUEUE_STALE_WINDOW - 1000),
         queueComplete: true,
+        transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
       },
       {
         id: Models.SafeAccount.buildId(D.network, D.address),
         tracked: true,
         network: D.network,
         safeAddress: D.address,
+        transfersSyncedAt,
+        historyBackfilledAt: transfersSyncedAt,
+      },
+      {
+        id: Models.SafeAccount.buildId(E.network, E.address),
+        tracked: true,
+        network: E.network,
+        safeAddress: E.address,
+        queueFetchedAt: new Date(),
+        queueComplete: false,
       },
     ])
     const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
 
     const result = await WorkspaceController.getTransactions(
-      await request('transactions', { accounts: [...SCOPE, C, D, dao, { network: ETH, address: B }] }),
+      await request('transactions', { accounts: [...SCOPE, C, D, E, dao, { network: ETH, address: B }] }),
     )
 
     expect(result.coverage).to.deep.equal([
@@ -671,6 +763,7 @@ describe('Module: Workspace', () => {
       { account: SCOPE[1], resource: 'transactions', source: 'safe', status: 'partial' },
       { account: C, resource: 'transactions', source: 'safe', status: 'available', stale: true },
       { account: D, resource: 'transactions', source: 'safe', status: 'available', stale: true },
+      { account: E, resource: 'transactions', source: 'safe', status: 'unverified' },
       { account: dao, resource: 'transactions', source: 'index', status: 'available' },
       { account: { network: ETH, address: B }, resource: 'transactions', source: 'index', status: 'unverified' },
     ])
@@ -716,6 +809,8 @@ describe('Module: Workspace', () => {
       tracked: true,
       network: SCOPE[0].network,
       safeAddress: SCOPE[0].address,
+      transfersSyncedAt: new Date(),
+      historyBackfilledAt: new Date(),
     })
     sandbox.stub(RabbitMQHelper, 'sendMessage').rejects(new Error('queue unavailable'))
     const warn = sandbox.stub(logger, 'warn')
@@ -822,6 +917,162 @@ describe('Module: Workspace', () => {
     )
     expect(filtered.coverage).to.have.length(1)
     expect(filtered.partial).to.equal(false)
+  })
+
+  it('reports a registered Safe complete for assets once its balances are stored, and for transactions once its history is backfilled too', async () => {
+    const safe = SCOPE[1]
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    const read = async () => ({
+      assets: (await WorkspaceController.getAssets(await request('assets', { accounts: [safe] }))).coverage[0],
+      transactions: (await WorkspaceController.getTransactions(await request('transactions', { accounts: [safe] })))
+        .coverage[0],
+      proposals: (await WorkspaceController.getProposals(await request('proposals', { accounts: [safe] }))).coverage[0],
+    })
+
+    await Models.SafeAccount.claim(safe.network, safe.address, new Date())
+    await Models.SafeAccount.stamp(
+      Models.SafeAccount.buildId(safe.network, safe.address),
+      'queueFetchedAt',
+      Date.now(),
+      {
+        queueComplete: true,
+      },
+    )
+    const before = await read()
+    expect(before.assets).to.include({ source: 'index', status: 'unverified' })
+    expect(before.transactions).to.include({ source: 'safe', status: 'unverified' })
+    expect(before.proposals).to.include({ source: 'index', status: 'unverified' })
+
+    // Transfers crawled, balances not all stored yet: the asset list may miss tokens or undercount.
+    await Models.SafeAccount.markTransfersSynced(safe.network, safe.address, new Date())
+    expect((await read()).assets).to.include({ source: 'index', status: 'unverified' })
+
+    // Balances stored, backfill not completed: older native withdraws may be missing. The queue
+    // itself is fresh, so no queue pull is queued either.
+    await Models.SafeAccount.markAssetsSynced(safe.network, safe.address, new Date())
+    const transfersOnly = await read()
+    expect(transfersOnly.assets).to.include({ source: 'index', status: 'available' })
+    expect(transfersOnly.transactions).to.deep.equal({
+      account: safe,
+      resource: 'transactions',
+      source: 'safe',
+      status: 'unverified',
+    })
+    expect(send.called).to.be.false
+
+    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(safe.network, safe.address), new Date())
+    const after = await read()
+    expect(after.assets).to.include({ source: 'index', status: 'available' })
+    expect(after.transactions).to.deep.equal({
+      account: safe,
+      resource: 'transactions',
+      source: 'safe',
+      status: 'available',
+    })
+    // A Safe has no indexed proposals, so it never claims a complete proposal list.
+    expect(after.proposals).to.include({ source: 'index', status: 'unverified' })
+
+    // An admin removal ends the claim: the stored rows stop updating.
+    await Models.SafeAccount.untrack(safe.network, safe.address)
+    expect((await read()).assets).to.include({ status: 'unverified' })
+  })
+
+  it('marks registered Safes in the account details and indexes their assets once their balances are stored', async () => {
+    const other = { network: ETH, address: TOKEN }
+    const address = SCOPE[1].address as `0x${string}`
+    sandbox.stub(SafeController, 'getInfo').resolves(SAFE_INFO)
+    await Models.SafeAccount.claim(SCOPE[1].network, address, new Date())
+    const read = async () => (await WorkspaceController.getAccounts({ accounts: [SCOPE[1], other] })).data
+
+    const pending = await read()
+    expect(pending[0]).to.include({ type: 'safe', tracked: true, assetsIndexed: false, indexed: false })
+    expect(pending[1]).to.include({ type: 'safe', tracked: false, assetsIndexed: false, indexed: false })
+    // Transfers reaching the head says nothing about the balances, so there is no flag for it.
+    expect(pending[0]).not.to.have.property('transfersIndexed')
+
+    // Transfers synced, balances still landing: neither the assets nor the transactions are complete.
+    await Models.SafeAccount.markTransfersSynced(SCOPE[1].network, address, new Date())
+    expect((await read())[0]).to.include({ tracked: true, assetsIndexed: false, indexed: false })
+
+    // Balances stored, history backfill still due: the assets are complete, the transactions are not.
+    await Models.SafeAccount.markAssetsSynced(SCOPE[1].network, address, new Date())
+    expect((await read())[0]).to.include({ tracked: true, assetsIndexed: true, indexed: false })
+
+    await markSynced(SCOPE[1].network, address)
+    expect((await read())[0]).to.include({ tracked: true, assetsIndexed: true, indexed: true })
+  })
+
+  it('indexes the transactions of a Safe whose balances are not all stored', async () => {
+    const address = SCOPE[1].address as `0x${string}`
+    sandbox.stub(SafeController, 'getInfo').resolves(SAFE_INFO)
+    await Models.SafeAccount.claim(SCOPE[1].network, address, new Date())
+    await Models.SafeAccount.markTransfersSynced(SCOPE[1].network, address, new Date())
+    await Models.SafeAccount.markHistoryBackfilled(Models.SafeAccount.buildId(SCOPE[1].network, address), new Date())
+
+    const { data } = await WorkspaceController.getAccounts({ accounts: [SCOPE[1]] })
+
+    // A balance read that keeps failing holds back the assets only.
+    expect(data[0]).to.include({ tracked: true, assetsIndexed: false, indexed: true })
+  })
+
+  describe('track', () => {
+    const route = '/v2/workspaces/track'
+    let send: sinon.SinonStub
+
+    beforeEach(() => {
+      send = sandbox.stub(RabbitMQHelper, 'sendMessage').callsFake(async queue => {
+        if (queue === EnumQueueName.safeRead) return SAFE_INFO
+        return undefined
+      })
+    })
+
+    it('registers each new Safe once, in request order, and answers DAOs and tracked Safes as they are', async () => {
+      const tracked = { network: ETH, address: TOKEN }
+      await Models.Dao.create({ ...DaoList[0], id: undefined, network: ETH, address: A, creatorAddress: B })
+      await Models.SafeAccount.track(tracked.network, tracked.address)
+      await markSynced(tracked.network, tracked.address)
+      const client = supertest(createApp().callback())
+
+      const response = await client
+        .post(route)
+        .send({ accounts: [SCOPE[1], SCOPE[0], tracked, { ...SCOPE[1], address: SCOPE[1].address.toLowerCase() }] })
+
+      expect(response.status).to.equal(200)
+      expect(response.headers['cache-control']).to.equal('no-store')
+      expect(response.body).to.deep.equal({
+        data: [
+          { ...SCOPE[1], status: ISafeRegistrationStatus.registered },
+          { ...SCOPE[0], status: ISafeRegistrationStatus.dao },
+          { ...tracked, status: ISafeRegistrationStatus.tracked },
+        ],
+      })
+      expect(send.getCalls().filter(call => call.args[0] === EnumQueueName.safeTrack)).to.have.length(1)
+      expect(await Models.SafeAccount.findTracked(SCOPE[1].network, SCOPE[1].address)).to.include({
+        source: ISafeAccountSource.workspace,
+      })
+
+      const again = await client.post(route).send({ accounts: [SCOPE[1]] })
+      expect(again.body.data[0].status).to.equal(ISafeRegistrationStatus.tracked)
+      expect(send.getCalls().filter(call => call.args[0] === EnumQueueName.safeTrack)).to.have.length(1)
+    })
+
+    it('rejects a request it cannot read', async () => {
+      const client = supertest(createApp().callback())
+      const accounts = (count: number) => Array.from({ length: count }, () => SCOPE[1])
+
+      expect((await client.post(route).send({ accounts: accounts(100) })).status).to.equal(200)
+      for (const body of [
+        {},
+        { accounts: accounts(101) },
+        { accounts: [{ network: ETH, address: '0x123' }] },
+        { accounts: [{ network: 'unknown', address: A }] },
+        { accounts: [], unexpected: true },
+      ]) {
+        expect((await client.post(route).send(body)).status).to.equal(400)
+      }
+      expect((await client.post(`${route}?page=1`).send({ accounts: [] })).status).to.equal(400)
+      expect((await client.get(route)).status).to.equal(405)
+    })
   })
 
   it('uses indexed DAOs and the existing Safe controller to resolve account details', async () => {
@@ -1856,6 +2107,8 @@ describe('Module: Workspace', () => {
       expect(getInfo.firstCall.args).to.deep.equal([BASE, B])
       // The owned Safe has never been pulled, so its queue refresh is requested; the other is left alone.
       expect(sendMessage.callCount).to.equal(1)
+      // Neither Safe has its transfers indexed: the to-do list holds pending rows only, so that does not matter.
+      expect(await Models.SafeAccount.countDocuments({ transfersSyncedAt: { $ne: null } })).to.equal(0)
       expect(result.coverage.map(item => [item.resource, item.source, item.status, item.stale ?? false])).to.deep.equal(
         [
           ['todo', 'index', 'available', false],

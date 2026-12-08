@@ -131,6 +131,7 @@ describe('Module: safe/safeService', () => {
       buildId: (network: string, safeAddress: string) => `${network}-${safeAddress}`,
       ensure: sandbox.stub().resolves({}),
       stamp: sandbox.stub().resolves(undefined),
+      markHistoryBackfilled: sandbox.stub().resolves(undefined),
     }
 
     const service = proxyquire.noCallThru().noPreserveCache()('@modules/safe/safeService', {
@@ -612,6 +613,115 @@ describe('Module: safe/safeService', () => {
       ['queueFetchedAt', 1000, { queueComplete: true }],
       ['historyFetchedAt', 1000],
     ])
+  })
+
+  describe('backfill stamp', () => {
+    const pages = config.SAFE_API.BACKFILL_HISTORY_PAGES
+    const backfilled = (account: { markHistoryBackfilled: sinon.SinonStub }) =>
+      account.markHistoryBackfilled.getCalls().map(call => call.args[0])
+    const truncatedFlags = (account: { markHistoryBackfilled: sinon.SinonStub }) =>
+      account.markHistoryBackfilled.getCalls().map(call => call.args[2])
+
+    it('marks a full-depth backfill that reached the end of the history', async () => {
+      const { service, txService, account } = loadService()
+      txService.get.onFirstCall().resolves(queuePage([transaction(6)]))
+      txService.get.onSecondCall().resolves({ ...queuePage([executedTransaction('5')]), next: 'more' })
+      txService.get.onThirdCall().resolves(queuePage([executedTransaction('4')]))
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(txService.get.callCount).to.equal(3)
+      expect(backfilled(account)).to.deep.equal([`${NETWORK}-${ADDRESS}`])
+      expect(truncatedFlags(account)).to.deep.equal([false])
+    })
+
+    it('marks a full-depth backfill that read every page it may read as truncated', async () => {
+      const { service, txService, account } = loadService()
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(txService.get.callCount).to.equal(1 + pages)
+      expect(backfilled(account)).to.have.length(1)
+      expect(truncatedFlags(account)).to.deep.equal([true])
+    })
+
+    it('keeps a capped backfill truncated when the previous one was truncated too', async () => {
+      const { service, txService, account } = loadService()
+      account.ensure.resolves({ historyBackfilledAt: new Date(0), historyTruncated: true })
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(truncatedFlags(account)).to.deep.equal([true])
+    })
+
+    it('does not mark a capped backfill truncated once a previous one reached the end of the history', async () => {
+      const { service, txService, account } = loadService()
+      // A Safe that crossed the cap after a complete backfill: the pages read overlap stored history.
+      account.ensure.resolves({ historyBackfilledAt: new Date(0), historyTruncated: false })
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(backfilled(account)).to.have.length(1)
+      expect(truncatedFlags(account)).to.deep.equal([false])
+    })
+
+    it('does not mark a backfill truncated when its last page ends the history', async () => {
+      const { service, txService, account } = loadService()
+      txService.get.resolves({ ...queuePage([transaction(6)]), next: 'more' })
+      // The last page a backfill may read is the last page of the history.
+      txService.get.onCall(pages).resolves(queuePage([executedTransaction('1')]))
+
+      await service.syncStore(NETWORK, ADDRESS, pages)
+
+      expect(txService.get.callCount).to.equal(1 + pages)
+      expect(truncatedFlags(account)).to.deep.equal([false])
+    })
+
+    it('does not mark a one-page poll, though it moves historyFetchedAt', async () => {
+      const { service, txService, account } = loadService()
+      txService.get.onFirstCall().resolves(queuePage([transaction(6)]))
+      txService.get.onSecondCall().resolves({ ...queuePage([executedTransaction('5')]), next: 'more' })
+
+      await service.syncStore(NETWORK, ADDRESS, 1)
+
+      expect(account.stamp.getCalls().some(call => call.args[1] === 'historyFetchedAt')).to.equal(true)
+      expect(backfilled(account)).to.deep.equal([])
+    })
+
+    it('does not mark a backfill that fails past its first page, though page zero moved historyFetchedAt', async () => {
+      const { service, txService, account } = loadService()
+      txService.get.onFirstCall().resolves(queuePage([transaction(6)]))
+      txService.get.onSecondCall().resolves({ ...queuePage([executedTransaction('5')]), next: 'more' })
+      txService.get.onThirdCall().rejects(new SafeReadError(ISafeErrorCode.rateLimited, 'quota', 429, 30))
+
+      await expect(service.syncStore(NETWORK, ADDRESS, pages)).to.be.rejectedWith(SafeReadError, 'quota')
+
+      expect(account.stamp.getCalls().some(call => call.args[1] === 'historyFetchedAt')).to.equal(true)
+      expect(backfilled(account)).to.deep.equal([])
+    })
+
+    it('marks a one-page read when one page is the configured depth, unless it failed', async () => {
+      const configured = config.SAFE_API.BACKFILL_HISTORY_PAGES
+      config.SAFE_API.BACKFILL_HISTORY_PAGES = 1
+      try {
+        const complete = loadService()
+        complete.txService.get.resolves(queuePage([executedTransaction('5')]))
+        await complete.service.syncStore(NETWORK, ADDRESS, 1)
+        expect(backfilled(complete.account)).to.have.length(1)
+
+        // A poll swallows a history read error; it must not count as a completed backfill.
+        const failed = loadService()
+        failed.txService.get.onFirstCall().resolves(queuePage([transaction(6)]))
+        failed.txService.get.onSecondCall().rejects(new SafeReadError(ISafeErrorCode.upstreamError, 'down', 502))
+        await failed.service.syncStore(NETWORK, ADDRESS, 1)
+        expect(backfilled(failed.account)).to.deep.equal([])
+      } finally {
+        config.SAFE_API.BACKFILL_HISTORY_PAGES = configured
+      }
+    })
   })
 
   it('moves queueFetchedAt even when the queue page is empty', async () => {

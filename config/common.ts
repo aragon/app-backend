@@ -684,7 +684,10 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       HISTORY_CACHE_TTL: utils.configParser(sourceConfig, 'number', 'SAFE_API_HISTORY_CACHE_TTL', 1000 * 60 * 10),
       HISTORY_STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'SAFE_API_HISTORY_STALE_WINDOW', 1000 * 60 * 60),
 
-      BUDGET_GLOBAL_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_API_BUDGET_GLOBAL_PER_HOUR', 300),
+      // Sized for a full hour of workspace registrations: their backfills draw from the page share
+      // below - 400 units for `REGISTRATION_PUBLIC_PER_HOUR` at two units each - and leave about 200
+      // for every other queue and history read. Keep it within the Safe API plan's hourly quota.
+      BUDGET_GLOBAL_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_API_BUDGET_GLOBAL_PER_HOUR', 750),
       // Share of the hourly budget page reads may spend. The remainder is reserved for next-nonce,
       // which has no stale fallback: once it is refused, no Safe transaction can be allocated a
       // nonce on any chain, while the page reads that drained the bucket keep serving stale data.
@@ -699,6 +702,26 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       NEXT_NONCE_SCAN_LIMIT: utils.configParser(sourceConfig, 'number', 'SAFE_API_NEXT_NONCE_SCAN_LIMIT', 100),
       BACKFILL_HISTORY_PAGES: utils.configParser(sourceConfig, 'number', 'SAFE_API_BACKFILL_HISTORY_PAGES', 5),
       BACKFILL_PAGE_SIZE: utils.configParser(sourceConfig, 'number', 'SAFE_API_BACKFILL_PAGE_SIZE', 100),
+      // New Safes a workspace may register per hour, globally. Each one costs a full-depth backfill -
+      // two budget units for most Safes, up to `BACKFILL_HISTORY_PAGES + 1` - and a transfer crawl
+      // from its creation block. Zero turns workspace registration off; admin registration is uncapped.
+      // Raising it needs room in `BUDGET_GLOBAL_PER_HOUR`'s page share, or backfills starve the app's reads.
+      REGISTRATION_PUBLIC_PER_HOUR: utils.configParser(
+        sourceConfig,
+        'number',
+        'SAFE_REGISTRATION_PUBLIC_PER_HOUR',
+        200,
+      ),
+      // New Safes one caller may register per hour, inside the global cap above, so a single caller cannot
+      // spend the hour for everyone. A caller is a client IP, an IPv6 /64 network, or the one bucket every
+      // request without a readable client IP shares - see `ClientIpHelper`. Zero, like the global cap,
+      // registers nothing; set it to the global cap to lift it.
+      REGISTRATION_PER_CALLER_PER_HOUR: utils.configParser(
+        sourceConfig,
+        'number',
+        'SAFE_REGISTRATION_PER_CALLER_PER_HOUR',
+        50,
+      ),
       MAX_PAGE_SIZE: utils.configParser(sourceConfig, 'number', 'SAFE_API_MAX_PAGE_SIZE', 100),
     },
 

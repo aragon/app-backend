@@ -296,6 +296,72 @@ describe('Module: blockchainLogCrawler', () => {
       expect(getBlockNumberStub.calledTwice).to.be.true
     })
 
+    it('stops, reading no range, when the chain head cannot be read', async () => {
+      const crawler = new BlockchainLogCrawler(crawlerConfig)
+
+      sandbox.stub(crawler, 'getServiceStartBlock').resolves({ block: 100, isExisting: true })
+      // `getBlockNumber` answers -1 once its retries fail.
+      sandbox.stub(Web3Helper, 'getBlockNumber').onFirstCall().resolves(100).onSecondCall().resolves(-1)
+      const getLogs = sandbox.stub(crawler, 'getLogsByStrategy')
+
+      const result = await crawler.crawl()
+
+      expect(result).to.deep.equal([])
+      expect(getLogs.called).to.be.false
+      // A caller that reads `shutdown`, such as a Safe's transfer sync, then knows the run fell short.
+      expect(crawler['crawlSetting'].shutdown).to.be.true
+      expect(crawler['crawlSetting'].crawling).to.be.false
+      const stopLog = logWarn
+        .getCalls()
+        .find(call => String(call.args[0]).startsWith('Crawler stopped on a block range it could not resolve'))
+      expect(stopLog, 'the stop was not logged').to.exist
+      expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: -1 })
+    })
+
+    it('crawls on the next run after a run stopped on an unreadable head', async () => {
+      const crawler = new BlockchainLogCrawler(crawlerConfig)
+
+      sandbox.stub(crawler, 'getServiceStartBlock').resolves({ block: 100, isExisting: true })
+      sandbox
+        .stub(Web3Helper, 'getBlockNumber')
+        .onCall(0)
+        .resolves(100)
+        .onCall(1)
+        .resolves(-1)
+        .onCall(2)
+        .resolves(100)
+        .onCall(3)
+        .resolves(105)
+      sandbox.stub(crawler, 'getOffsetToBlockNumber').callsFake((block: number) => block)
+      // A small gap near the head picks a strategy that, unlike a batch, never clears `shutdown` itself.
+      sandbox.stub(crawler, 'getStrategyBySituation').returns(ICrawStrategy.getLogsWithoutTopics)
+      const getLogs = sandbox.stub(crawler, 'getLogsWithoutTopics').resolves({ logs: [], toBlock: 105 })
+      const saveProgress = sandbox.stub(crawler, 'onSaveProgress').resolves()
+
+      await crawler.crawl()
+      expect(crawler['crawlSetting'].shutdown).to.be.true
+
+      await crawler.crawl()
+
+      expect(getLogs.calledOnce).to.be.true
+      expect(saveProgress.calledOnceWith(105)).to.be.true
+      expect(crawler['crawlSetting'].shutdown).to.be.false
+    })
+
+    it('does not stop when a readable head is behind the saved block', async () => {
+      const crawler = new BlockchainLogCrawler(crawlerConfig)
+
+      sandbox.stub(crawler, 'getServiceStartBlock').resolves({ block: 100, isExisting: true })
+      sandbox.stub(Web3Helper, 'getBlockNumber').onFirstCall().resolves(100).onSecondCall().resolves(90)
+      sandbox.stub(crawler, 'getOffsetToBlockNumber').callsFake((block: number) => block)
+      const getLogs = sandbox.stub(crawler, 'getLogsByStrategy')
+
+      await crawler.crawl()
+
+      expect(getLogs.called).to.be.false
+      expect(crawler['crawlSetting'].shutdown).to.be.false
+    })
+
     it('should not skip when currentBlock equals latestBlock on initial sync', async () => {
       const crawler = new BlockchainLogCrawler(crawlerConfig)
 
@@ -761,6 +827,33 @@ describe('Module: blockchainLogCrawler', () => {
       expect(crawler['crawlSetting'].shutdown).to.be.true
       expect(result.logs).to.be.empty
       expect(result.toBlock).to.equal(200)
+      // A recognised RPC error reaches no onError, so the stop is logged here or not at all.
+      const stopLog = logWarn
+        .getCalls()
+        .find(call => String(call.args[0]).startsWith('Crawler stopped on a range it could not read'))
+      expect(stopLog, 'the stop was not logged').to.exist
+      expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: 200, error: rpcError.error })
+    })
+
+    it('logs the stop when the batch request itself throws', async () => {
+      const crawler = new BlockchainLogCrawler({
+        ...crawlerConfig,
+        events: [
+          { topic: '0xTopic', event: 'Test', config: [{ abi: ['event Test()'], handler: sandbox.stub().resolves() }] },
+        ],
+      })
+      crawler['crawlSetting'].batchSize = 100
+      sandbox.stub(crawler, 'executeBatchRequest').rejects(new Error('socket hang up'))
+      sandbox.stub(crawler, 'handleErrors').resolves()
+
+      await crawler.getLogsByBatch(100, 200)
+
+      expect(crawler['crawlSetting'].shutdown).to.be.true
+      const stopLog = logWarn
+        .getCalls()
+        .find(call => String(call.args[0]).startsWith('Crawler stopped on a range it could not read'))
+      expect(stopLog, 'the stop was not logged').to.exist
+      expect(stopLog!.args[1]).to.deep.include({ fromBlock: 100, toBlock: 200, error: 'socket hang up' })
     })
 
     it('should handle exceptions during execution', async () => {

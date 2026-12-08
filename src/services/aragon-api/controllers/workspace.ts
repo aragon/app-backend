@@ -4,6 +4,7 @@ import { Models } from '@dbModels'
 import type Transaction from '@models/schema/transaction'
 import ModelUtils from '@models/utils/models'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
+import SafeRegistrationModule from '@modules/safe/safeRegistration'
 import SafeTransactionsModule from '@modules/safe/safeTransactions'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import WorkspaceAccounts from '@modules/workspace/accounts'
@@ -55,14 +56,26 @@ const WorkspaceController = {
     accounts: IWorkspaceAccountRef[]
   }): Promise<{ data: IWorkspaceAccount[] }> {
     const accounts = WorkspaceAccountScope.normalize(rawAccounts)
-    const daos = await WorkspaceAccounts.findDaos(accounts)
+    const [daos, registered] = await Promise.all([
+      WorkspaceAccounts.findDaos(accounts),
+      WorkspaceAccounts.findRegisteredSafes(accounts),
+    ])
     const data = await mapLimit<IWorkspaceAccountRef, IWorkspaceAccount>(accounts, 4, async account => {
       const dao = daos.get(WorkspaceAccountScope.key(account))
       if (dao) return { ...account, type: 'dao', status: 'available', indexed: true, name: dao.name ?? null }
 
       try {
         const safe = await SafeController.getInfo(account.network, account.address)
-        return { ...account, type: 'safe', status: 'available', indexed: false, safe }
+        const registration = registered.get(WorkspaceAccountScope.key(account))
+        return {
+          ...account,
+          type: 'safe',
+          status: 'available',
+          indexed: !!registration?.synced,
+          tracked: !!registration,
+          assetsIndexed: !!registration?.assets,
+          safe,
+        }
       } catch (error) {
         const safeError = SafeReadRequestModule.getError(error)
         if (!safeError) throw error
@@ -78,6 +91,18 @@ const WorkspaceController = {
       }
     })
     return { data }
+  },
+
+  /**
+   * Register every Safe of the workspace not tracked yet. Idempotent, so the app calls it on each open.
+   * `caller` is who asked, as `ClientIpHelper.callerKey` gives it: new registrations count against its limit.
+   */
+  async track({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }, caller: string) {
+    const accounts = WorkspaceAccountScope.normalize(rawAccounts).map(({ network, address }) => ({
+      network,
+      address: address as HexAddress,
+    }))
+    return { data: await SafeRegistrationModule.ensure(accounts, caller) }
   },
 
   async getGovernances({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }) {

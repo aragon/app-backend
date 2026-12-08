@@ -12,6 +12,7 @@ import { BlockchainLogCrawler } from '@modules/crawlers'
 import DbTx from '@modules/dbTx'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
 import SafeTrackingModule from '@modules/safe/safeTracking'
+import { DaoAssets } from '@services/aragon-dao/daoAssets'
 import { IDaoTransferLogs, type IQueueDaoTransactions, ITransactionType, NetworksEnum, TokenTransfer } from '@types'
 import { Interface, zeroPadValue } from 'ethers'
 
@@ -24,6 +25,24 @@ const executedTopic = daoInterface.getEvent(IDaoTransferLogs.Executed)?.topicHas
 const executedV2Topic = daoV2Interface.getEvent(IDaoTransferLogs.Executed)?.topicHash!
 const erc20Interface = new Interface(ERC20.abi)
 const erc20TransferTopic = erc20Interface.getEvent(TokenTransfer.Transfer)?.topicHash!
+
+/**
+ * A registered Safe's transfer crawl ended with a crawler stopped short of the head. Thrown so the queue's bounded
+ * retry runs the job again, and carries which crawlers stopped for the log.
+ */
+export class SafeCrawlStoppedError extends Error {
+  readonly stopped: Array<{ logService: string | null; errors: number }>
+
+  constructor(crawlers: BlockchainLogCrawler[]) {
+    const stopped = crawlers.map(crawler => ({
+      logService: crawler.parseCrawlerInfoLog().logService ?? null,
+      errors: crawler.crawlSetting.nbError,
+    }))
+    super(`Safe transfer crawl stopped short: ${stopped.map(item => item.logService).join(', ')}`)
+    this.name = 'SafeCrawlStoppedError'
+    this.stopped = stopped
+  }
+}
 
 /** Holders with a job running in this process, by `network-address`. */
 const running = new Set<string>()
@@ -56,6 +75,8 @@ export const DaoTransactions = {
   },
 
   _run: async ({ daoAddress, network, reset, resetExecutions }: IQueueDaoTransactions) => {
+    // Set once the holder is known to be a registered Safe, whose first sync waits on this crawl.
+    let isSafe = false
     try {
       const startTime = Date.now()
       logger.verbose('Start DaoTransactions', llo({ daoAddress, startTime }))
@@ -63,6 +84,7 @@ export const DaoTransactions = {
       const daoDb = await Models.Dao.findByAddress(daoAddress, network)
       const holder = daoDb ?? (await SafeTrackingModule.holder(network, daoAddress))
       if (!holder) return
+      isSafe = daoDb == null
       const nativeDepositEvent = daoDb ? DaoTransactions.nativeDepositEvent : SafeTrackingModule.nativeDepositEvent
 
       if (resetExecutions && daoDb) {
@@ -208,11 +230,37 @@ export const DaoTransactions = {
       // Process crawlers in parallel for better performance
       await Promise.all(crawlers.map(async (crawler: BlockchainLogCrawler) => crawler.crawl()))
 
+      // A crawler stopped by an error still returns - on a transient RPC failure too - so the Safe counts as
+      // synced only when none did. Stamped with the start: the crawl reached at least the head as of then.
+      if (!daoDb) {
+        const stopped = crawlers.filter(crawler => crawler.crawlSetting.shutdown)
+        if (stopped.length > 0) throw new SafeCrawlStoppedError(stopped)
+        await Models.SafeAccount.markTransfersSynced(holder.network, holder.address, new Date(startTime))
+
+        // The crawl only queued balance updates, which land later, or never when a read fails. Its assets count as
+        // complete once a `safe.assets` job has read and stored every balance. A separate job, so a missed balance
+        // retries the rescan alone: retrying this one would crawl again, and after an admin reset rebuild the whole
+        // history. A send that fails is logged, not thrown, for the same reason; the Safe stays `assets` unsynced
+        // and the repair of unsynced Safes queues this crawl, and so the rescan, again.
+        try {
+          await DaoAssets.queueSafeSync({ network: holder.network, address: holder.address })
+        } catch (error) {
+          logger.error('Unable to queue the Safe balance rescan', llo({ daoAddress, network, error }))
+        }
+      }
+
       const duration = Date.now() - startTime
       logger.verbose('End DaoTransactions', llo({ daoId: holder.id, daoAddress, duration: `${duration}ms` }))
     } catch (error) {
-      logger.error('Error start DaoTransactions', llo({ daoAddress, error }))
-      if (reset || resetExecutions) throw error
+      if (error instanceof SafeCrawlStoppedError) {
+        logger.warn('Safe transfer crawl stopped short', llo({ daoAddress, network, stopped: error.stopped }))
+      } else {
+        logger.error('Error start DaoTransactions', llo({ daoAddress, error }))
+      }
+      // A registered Safe's first sync waits on this crawl and nothing else re-runs it until the Safe's next
+      // transfer or execution, so its failures go back to the queue's bounded retry; the run resumes from its
+      // saved progress. A DAO's job keeps swallowing them, as it always has.
+      if (reset || resetExecutions || isSafe) throw error
     }
   },
 

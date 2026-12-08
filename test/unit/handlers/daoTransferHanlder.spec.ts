@@ -4,10 +4,11 @@ import { Models } from '@dbModels'
 import RabbitMQHelper from '@helpers/rabbitMQ'
 import Web3Helper from '@helpers/web3'
 import logger from '@logger'
+import { CrawlerErrorHandler } from '@modules/crawlers'
 import { ProxyToken } from '@modules/proxyToken'
 import { DaoTransferHandler } from '@src/handlers/daoTransferHanlder'
 import { ITransactionType } from '@src/types/transfer'
-import { ITokenType, ITransactionSide, NetworksEnum } from '@types'
+import { CrawlerErrorType, ITokenType, ITransactionSide, NetworksEnum } from '@types'
 import { expect } from 'chai'
 import { afterEach, beforeEach } from 'mocha'
 import * as sinon from 'sinon'
@@ -195,6 +196,76 @@ describe('Indexer: DaoTransferHandler', () => {
       expect(await Models.Transaction.countDocuments()).to.equal(0)
       expect(sendMessageStub.notCalled).to.be.true
       expect(loggerStub.notCalled).to.be.true
+    })
+  })
+
+  describe('a transfer of a registered Safe that was not saved', () => {
+    let warn: sinon.SinonStub
+
+    beforeEach(async () => {
+      await Models.SafeAccount.track(NetworksEnum.ethereumMainnet, SAFE)
+      warn = sandbox.stub(logger, 'warn')
+      sandbox.stub(logger, 'error')
+    })
+
+    const stopped = (promise: Promise<unknown>) =>
+      promise.then(
+        () => null,
+        caught => caught,
+      )
+
+    it('stops the crawl of a deposit whose token lookup failed, without queueing its balance', async () => {
+      proxyTokenStub.resolves(null)
+
+      const error = await stopped(
+        DaoTransferHandler.incomingErc20Transfer(createTransferEvent(DAO, SAFE, 1000n), infoFor(TOKEN)),
+      )
+
+      expect(error?.message).to.equal('A transfer of a registered Safe was not saved')
+      expect(warn.calledWith('Safe transfer not saved, stopping its crawl')).to.be.true
+      expect(await Models.Transaction.countDocuments()).to.equal(0)
+      expect(sendMessageStub.notCalled).to.be.true
+    })
+
+    it('stops the crawl of a withdraw whose write failed', async () => {
+      sandbox.stub(Models.Transaction, 'create').rejects(new Error('write failed'))
+
+      const error = await stopped(
+        DaoTransferHandler.withdrawErc20Transfer(createTransferEvent(SAFE, FOREIGN, 1000n), infoFor(TOKEN)),
+      )
+
+      expect(error?.message).to.equal('A transfer of a registered Safe was not saved')
+      expect(sendMessageStub.notCalled).to.be.true
+    })
+
+    it('throws an error the crawler stops on rather than retries', async () => {
+      proxyTokenStub.resolves(null)
+
+      const error = await stopped(
+        DaoTransferHandler.incomingErc20Transfer(createTransferEvent(DAO, SAFE, 1000n), infoFor(TOKEN)),
+      )
+
+      expect(new CrawlerErrorHandler({ stopOnError: true }).analyzeError(error).type).to.equal(CrawlerErrorType.UNKNOWN)
+    })
+
+    it('skips the transfer of a token marked spam, as before', async () => {
+      await Models.Token.create({ ...mockToken, address: TOKEN, isSpam: true })
+      proxyTokenStub.resolves(null)
+
+      await DaoTransferHandler.incomingErc20Transfer(createTransferEvent(DAO, SAFE, 1000n), infoFor(TOKEN))
+
+      expect(await Models.Transaction.countDocuments()).to.equal(0)
+      expect(warn.calledWith('Safe transfer not saved, stopping its crawl')).to.be.false
+    })
+
+    it('keeps skipping a transfer of a DAO it could not save', async () => {
+      proxyTokenStub.resolves(null)
+
+      await DaoTransferHandler.incomingErc20Transfer(createTransferEvent(FOREIGN, DAO, 1000n), infoFor(TOKEN))
+      await DaoTransferHandler.withdrawErc20Transfer(createTransferEvent(DAO, FOREIGN, 1000n), infoFor(TOKEN))
+
+      expect(await Models.Transaction.countDocuments()).to.equal(0)
+      expect(sendMessageStub.calledTwice).to.be.true
     })
   })
 

@@ -144,7 +144,7 @@ Before choosing the mixed-feed mechanism, validate upstream ordering/filter supp
 
 Cursor identity binds normalized accounts, filters, sort, schema version, and any source snapshot versions. Changing selection or filters requires a new cursor. An expired snapshot requires a refresh. Document that indexed history uses a live keyset view unless a stronger snapshot is implemented; reorgs and deletions may invalidate previous results. A list snapshot does not establish transaction-action validity: existing live Safe nonce and signing checks remain authoritative.
 
-The checked-in Safe global budget defaults to 300 upstream calls/hour; deployed values are unverified. At 100 Safes, one queue-page refresh per Safe already consumes 100 calls before pagination or nonce allocation. Shared caching reduces duplicate viewers' cost but cannot eliminate the cost of distinct Safes. Agree refresh cadence, cold-load behavior, account cap, and quota allocation after measuring this scenario.
+The checked-in Safe global budget defaults to 750 upstream calls/hour (raised from 300 to fit 200 workspace registrations an hour); deployed values are unverified. At 100 Safes, one queue-page refresh per Safe already consumes 100 calls before pagination or nonce allocation. Shared caching reduces duplicate viewers' cost but cannot eliminate the cost of distinct Safes. Agree refresh cadence, cold-load behavior, account cap, and quota allocation after measuring this scenario.
 
 ## 7. Delivery sequence and completion criteria
 

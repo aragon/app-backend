@@ -1,8 +1,12 @@
 import WorkspaceController from '@api/controllers/workspace'
 import WorkspaceSchema from '@api/routers/schema/workspace'
+import ClientIpHelper, { UNKNOWN_CALLER } from '@helpers/clientIp'
 import ValidationSchema from '@helpers/validationSchema'
 import Router, { type RouterContext } from '@koa/router'
+import logger from '@logger'
 import Joi from 'joi'
+
+const llo = logger.logMeta.bind(null, { service: 'api:workspace' })
 
 async function readRequest(ctx: RouterContext, schema: Joi.ObjectSchema) {
   await ValidationSchema.validateParams(Joi.object().max(0), ctx.query)
@@ -50,6 +54,24 @@ const WorkspaceRouter = {
     ctx.body = await WorkspaceController.getTodo(await readRequest(ctx, WorkspaceSchema.todo))
   },
 
+  async track(ctx: RouterContext) {
+    const request = await readRequest(ctx, WorkspaceSchema.track)
+    const caller = ClientIpHelper.callerKey(ctx.request.headers)
+    if (caller === UNKNOWN_CALLER) {
+      // The app's proxy always forwards the client IP, so this should not happen outside local runs. If it
+      // does, every such request shares one registration limit: check what strips the headers on the way.
+      logger.warn(
+        'Workspace track request without a readable client IP',
+        llo({
+          vercelForwardedFor: ctx.request.headers['x-vercel-forwarded-for'] != null,
+          forwardedFor: ctx.request.headers['x-forwarded-for'] != null,
+          userAgent: ctx.request.get('user-agent') || null,
+        }),
+      )
+    }
+    ctx.body = await WorkspaceController.track(request, caller)
+  },
+
   router(): Router {
     const router = new Router()
     router.get('/suggestions/:address', WorkspaceRouter.getSuggestions)
@@ -60,6 +82,25 @@ const WorkspaceRouter = {
     router.post('/query/proposals', WorkspaceRouter.getProposals)
     router.post('/query/members', WorkspaceRouter.getMembers)
     router.post('/query/todo', WorkspaceRouter.getTodo)
+
+    /**
+     * @api {post} /workspaces/track Register the Safes of a workspace for tracking
+     * @apiName WorkspaceTrack
+     * @apiGroup Workspace
+     * @apiDescription Idempotent. Called when a workspace is opened, with its accounts. Each Safe not yet
+     * tracked is checked onchain and registered, which queues its first sync: owners, Safe
+     * transactions, transfers and assets. One status per account, in request order: `dao`, `tracked`,
+     * `registered`, `deferred` (the hourly cap, or this caller's hourly limit, is reached - ask again after
+     * `retryAfter` seconds; answered before the Safe check, so an address that is not a Safe gets it too
+     * while the cap is spent),
+     * `unsupported` (not a Safe, a chain with no Safe service, or a Safe an admin removed) or
+     * `unavailable` (the check or the queue failed - ask again on the next open).
+     *
+     * Registration is not instant: assets coverage stays `unverified` until the first transfer crawl
+     * reaches the chain head, and transactions coverage until the history backfill completes too. A
+     * DAO's Safe keeps its pending queue's status meanwhile, with `stale: true`.
+     */
+    router.post('/track', WorkspaceRouter.track)
     return router
   },
 }

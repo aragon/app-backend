@@ -1,4 +1,5 @@
 import SafeController from '@api/controllers/safe'
+import WorkspaceController from '@api/controllers/workspace'
 import config from '@config'
 import { Models } from '@dbModels'
 import { DaoExecutionHandler } from '@handlers/daoExecutionHandler'
@@ -6,6 +7,7 @@ import Web3Helper from '@helpers/web3'
 import logger from '@logger'
 import { ProxyToken } from '@modules/proxyToken'
 import SafeServiceModule from '@modules/safe/safeService'
+import SafeTrackingModule from '@modules/safe/safeTracking'
 import SafeTransactionsModule from '@modules/safe/safeTransactions'
 import SafeTxServiceModule from '@modules/safeTxService'
 import { LibUtils } from '@test/lib/unit-dep/lib'
@@ -16,7 +18,9 @@ import {
   IPluginInterfaceType,
   IPluginStatus,
   type IQueueSafeSync,
+  ISafeAccountSource,
   type ISafeQueueResponse,
+  ISafeRegistrationStatus,
   ISafeSource,
   ISafeTransactionState,
   ITransactionType,
@@ -457,5 +461,40 @@ describe('Safe tracking', function () {
       if (message.queue === EnumQueueName.safeRefresh) refreshes += 1
     }
     expect(refreshes).to.equal(1)
+  })
+
+  it('registers a standalone Safe from a workspace once and starts it like an admin registration', async function () {
+    this.timeout(300_000)
+    const { network, safeAddress } = SafeFixture
+    const account = { network, address: safeAddress }
+    const queued = (queue: EnumQueueName) => sent.filter(message => message.queue === queue)
+
+    const [first] = (await WorkspaceController.track({ accounts: [account] }, '203.0.113.7')).data
+    expect(first).to.deep.equal({ ...account, status: ISafeRegistrationStatus.registered })
+    expect(await Models.SafeAccount.findTracked(network, safeAddress)).to.include({
+      source: ISafeAccountSource.workspace,
+      blocked: false,
+    })
+    // Repair mode backfills only when no backfill completed - for a new Safe, always.
+    expect(queued(EnumQueueName.safeTrack).map(message => message.payload.params)).to.deep.equal([
+      { ...account, repair: true },
+    ])
+
+    await SafeTrackingModule.start(queued(EnumQueueName.safeTrack)[0].payload.params)
+
+    await SafeFixture.assertOwners(owners)
+    expect(queued(EnumQueueName.safeRefresh).map(message => message.payload.params)).to.deep.equal([
+      { ...account, historyPages: config.SAFE_API.BACKFILL_HISTORY_PAGES },
+    ])
+    expect(queued(EnumQueueName.daoTransactions).map(message => message.payload.params)).to.deep.equal([
+      { daoAddress: safeAddress, network },
+    ])
+    expect(queued(EnumQueueName.daoAssets).map(message => message.payload.params)).to.deep.equal([
+      { address: safeAddress, network, native: true },
+    ])
+
+    const [again] = (await WorkspaceController.track({ accounts: [account] }, '203.0.113.7')).data
+    expect(again.status).to.equal(ISafeRegistrationStatus.tracked)
+    expect(queued(EnumQueueName.safeTrack)).to.have.length(1)
   })
 })

@@ -226,7 +226,22 @@ const SafeServiceModule = {
     }
 
     const removed = await SafeServiceModule._syncQueue(network, address, account, fullDepth)
-    await SafeServiceModule._syncHistory(network, address, account, pages, removed > 0 || fullDepth)
+    const { complete, truncated } = await SafeServiceModule._syncHistory(
+      network,
+      address,
+      account,
+      pages,
+      removed > 0 || fullDepth,
+    )
+    // `historyFetchedAt` moves on any page-zero read, a one-page poll included, so it cannot tell
+    // whether the backfill ran. This stamp moves only when one reached its full depth. A backfill cut
+    // off by the page cap still counts as done - running it again cannot read deeper - but says so.
+    // Once a backfill reached the end, execution events store every later execution, so a later one cut
+    // off by the cap overlaps history already verified: only a history never verified stays truncated.
+    if (complete && pages >= config.SAFE_API.BACKFILL_HISTORY_PAGES) {
+      const cutOff = truncated && (!row.historyBackfilledAt || row.historyTruncated === true)
+      await Models.SafeAccount.markHistoryBackfilled(account.id, new Date(), cutOff)
+    }
   },
 
   _assertSupported(network: NetworksEnum) {
@@ -491,6 +506,11 @@ const SafeServiceModule = {
   /**
    * History pages into the store, newest first. Page zero skips the cache when the queue step
    * removed rows or this is a backfill, so a row that just executed is seen as executed at once.
+   *
+   * `complete` when every requested page was read fresh, or the history ended before them: the store
+   * then holds the history as deep as `pages` reaches. A poll that hit an error or a stale page is not.
+   * `truncated` when every requested page was read and the last still links a next one: there is
+   * history older than `pages` reaches, which no sync will store.
    */
   async _syncHistory(
     network: NetworksEnum,
@@ -498,9 +518,10 @@ const SafeServiceModule = {
     account: ISafeSyncAccount,
     pages: number,
     bypassFirstPage: boolean,
-  ): Promise<void> {
+  ): Promise<{ complete: boolean; truncated: boolean }> {
     const limit = config.SAFE_API.BACKFILL_PAGE_SIZE
     const fullDepth = pages > 1
+    let complete = true
 
     for (let page = 0; page < pages; page += 1) {
       let history: ISafeQueueResponse
@@ -512,20 +533,22 @@ const SafeServiceModule = {
       } catch (error) {
         if (fullDepth) throw error
         logger.warn('Safe sync stopped reading history', llo({ network, address, page, error }))
-        return
+        return { complete: false, truncated: false }
       }
 
       if (fullDepth && history.meta.stale) {
         throw new SafeReadError(ISafeErrorCode.upstreamError, 'Safe backfill got a stale history page', 503)
       }
+      if (history.meta.stale) complete = false
 
       const fetchedAt = Date.parse(history.meta.fetchedAt)
       if (!history.meta.stale && (page > 0 || fetchedAt > account.historyFetchedAt)) {
         await SafeTransactionsModule.record(network, address, history.results, fetchedAt)
         if (page === 0) await Models.SafeAccount.stamp(account.id, 'historyFetchedAt', fetchedAt)
       }
-      if (!history.next) return
+      if (!history.next) return { complete, truncated: false }
     }
+    return { complete, truncated: true }
   },
 }
 

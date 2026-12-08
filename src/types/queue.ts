@@ -42,6 +42,7 @@ export enum EnumQueueName {
   simulationRun = 'simulation.run',
   sppRuleCondition = 'condition.sppRule',
   indexerBlockGap = 'indexer.blockGap',
+  safeAssets = 'safe.assets',
   safeRead = 'safe.read',
   safeRefresh = 'safe.refresh',
   safeTrack = 'safe.track',

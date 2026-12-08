@@ -28,6 +28,12 @@ export interface IWorkspaceCoverage {
   source: 'index' | 'safe'
   /** `partial` means the source holds more than the single page that was read. */
   status: 'available' | 'unverified' | 'partial' | 'unsupported' | 'unavailable'
+  /**
+   * The data may be behind; it is still usable and must be displayed. Set when a Safe's pending queue
+   * was served from the stale cache window (a refresh is queued), or - transactions only - for a DAO's
+   * Safe whose own transfers and history are not synced yet: registered, or never registered (deferred
+   * past the cap, or removed by an admin), in which case it stays set. Never a reason to re-poll.
+   */
   stale?: boolean
   error?: { code: string; retryAfter?: number }
 }
@@ -35,7 +41,19 @@ export interface IWorkspaceCoverage {
 export interface IWorkspaceAccount extends IWorkspaceAccountRef {
   type: 'dao' | 'safe' | 'unknown'
   status: 'available' | 'unsupported' | 'unavailable'
+  /**
+   * A DAO, or a registered Safe whose transactions are complete: transfers crawled to the chain head and history
+   * backfilled. Does not wait for its balances - `assetsIndexed` says when those are complete.
+   */
   indexed: boolean
+  /** Safes only: registered for tracking, by an admin or by `POST /v2/workspaces/track`. */
+  tracked?: boolean
+  /**
+   * Safes only: a registered Safe whose balances are all stored after its transfer crawl, which makes its assets
+   * complete - the same rule as its `assets` coverage. Can be set before `indexed` while the history backfill runs
+   * or stalls.
+   */
+  assetsIndexed?: boolean
   name?: string | null
   safe?: ISafeInfoResponse
   error?: { code: string; retryAfter?: number }

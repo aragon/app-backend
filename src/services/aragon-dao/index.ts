@@ -31,6 +31,7 @@ import {
   type IQueueExecutionActions,
   type IQueueIndexerBlockGap,
   type IQueueProposalMetrics,
+  type IQueueSafeAssets,
   type IQueueSafeSync,
   type IQueueSafeTrack,
   type IQueueSimulation,
@@ -139,6 +140,22 @@ const AragonDaoService: IService = {
       EnumQueueName.safeRefresh,
       async (job: { params: IQueueSafeSync }) => {
         await SafeServiceModule.syncStore(job.params.network, job.params.address, job.params.historyPages)
+      },
+      {
+        retry: {
+          maxAttempts: 6,
+          baseDelayMs: 2000,
+          maxDelayMs: 60000,
+        },
+      },
+    )
+
+    // A registered Safe's balance rescan after its transfer crawl. Retried alone, so a missed balance never
+    // repeats the crawl. Its own queue: `daoAssets` jobs are not retried.
+    await RabbitMQHelper.process(
+      EnumQueueName.safeAssets,
+      async (job: { params: IQueueSafeAssets }) => {
+        await DaoAssets.syncSafe(job.params)
       },
       {
         retry: {

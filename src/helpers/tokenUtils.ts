@@ -61,22 +61,36 @@ const TokenUtils = {
     network: NetworksEnum,
     prefetchedTokenInfo?: ITokenBasicInfo,
   ): Promise<boolean> => {
+    return (await TokenUtils.tokenSyncability(tokenAddress, network, prefetchedTokenInfo)) === 'syncable'
+  },
+
+  /**
+   * Like `isTokenSyncable`, but tells a token confirmed out of the balances (`excluded`: marked spam, or
+   * spam by its name and symbol) from one it could not judge (`unknown`: the token lookup failed, or its
+   * name or symbol could not be read - a failed RPC read looks the same as a token without them).
+   */
+  tokenSyncability: async (
+    tokenAddress: HexAddress,
+    network: NetworksEnum,
+    prefetchedTokenInfo?: ITokenBasicInfo,
+  ): Promise<'syncable' | 'excluded' | 'unknown'> => {
+    const verdict = (isSpam: boolean) => (isSpam ? 'excluded' : 'syncable')
     try {
       const dbToken = await Models.Token.findOne({ address: tokenAddress, network })
-      if (dbToken) return !dbToken.isSpam
+      if (dbToken) return verdict(!!dbToken.isSpam)
 
       if (prefetchedTokenInfo && prefetchedTokenInfo.type !== ITokenType.unknown) {
-        return !TokenUtils.analyzeIfSpamToken(prefetchedTokenInfo.name || '', prefetchedTokenInfo.symbol || '')
+        return verdict(TokenUtils.analyzeIfSpamToken(prefetchedTokenInfo.name || '', prefetchedTokenInfo.symbol || ''))
       }
 
       const web3TokenDetails = await Web3Helper.getTokenNameAndSymbol(tokenAddress, network)
       if (web3TokenDetails.name && web3TokenDetails.symbol) {
-        return !TokenUtils.analyzeIfSpamToken(web3TokenDetails.name, web3TokenDetails.symbol)
+        return verdict(TokenUtils.analyzeIfSpamToken(web3TokenDetails.name, web3TokenDetails.symbol))
       }
-      return false
+      return 'unknown'
     } catch (e) {
       logger.error('Error checking if token is syncable', llo({ tokenAddress, network, error: e }))
-      return false
+      return 'unknown'
     }
   },
 }
