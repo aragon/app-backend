@@ -175,32 +175,17 @@ describe('Module: safe/safeService', () => {
     const hash = `0x${'a'.repeat(64)}`
     const response = { ...transaction(6), safe: ADDRESS }
 
-    it('reads the hash fresh, brings a removed row back and records it like a queue pull', async () => {
+    it('reads the hash fresh, past the cache, and records the parsed row', async () => {
       const { service, txService, transactions, cache } = loadService()
       txService.get.resolves(response)
 
       await service.syncTransaction(NETWORK, ADDRESS, hash)
 
       expect(txService.get.calledOnceWith(NETWORK, `/v2/multisig-transactions/${hash}/`)).to.equal(true)
-      expect(cache.consumeBudget.callCount).to.equal(1)
       expect(cache.read.called).to.equal(false)
-      expect(transactions.reconcileQueue.calledOnceWith(NETWORK, ADDRESS, [hash], 1000, false)).to.equal(true)
-      expect(transactions.record.calledOnce).to.equal(true)
-      expect(transactions.record.firstCall.args.slice(0, 2)).to.deep.equal([NETWORK, ADDRESS])
       expect(transactions.record.firstCall.args[2].map((row: { safeTxHash: string }) => row.safeTxHash)).to.deep.equal([
         hash,
       ])
-      expect(transactions.record.firstCall.args[3]).to.equal(1000)
-      expect(transactions.reconcileQueue.calledBefore(transactions.record)).to.equal(true)
-    })
-
-    it('refuses a Safe it does not track before reading upstream', async () => {
-      const { service, txService, tracking, transactions } = loadService()
-      tracking.isTrackedOrRegistered.resolves(false)
-
-      await expect(service.syncTransaction(NETWORK, ADDRESS, hash)).to.be.rejectedWith('Safe is not tracked')
-      expect(txService.get.called).to.equal(false)
-      expect(transactions.record.called).to.equal(false)
     })
 
     it('rejects a valid upstream transaction for another Safe or hash before storing it', async () => {

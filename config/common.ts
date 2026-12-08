@@ -677,7 +677,9 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       // concurrency, not quota: at low concurrency a 30 s client poll misses it anyway.
       QUEUE_CACHE_TTL: utils.configParser(sourceConfig, 'number', 'SAFE_API_QUEUE_CACHE_TTL', 1000 * 10),
       QUEUE_STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'SAFE_API_QUEUE_STALE_WINDOW', 1000 * 60 * 2),
-      SYNC_PER_CALLER_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_API_SYNC_PER_CALLER_PER_HOUR', 120),
+      // Syncs one caller may request per hour. One per signature the app submits; each spends a unit of
+      // the page share below.
+      SYNC_PER_CALLER_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_API_SYNC_PER_CALLER_PER_HOUR', 20),
       // Executed transactions are immutable, so history's *fresh* window is long. The stale window
       // is not: it only backs the fail-open path, and every retained entry is a Mongo document a
       // caller can mint with one budget unit. At 24 h a trickle of distinct filters holds thousands
@@ -687,7 +689,8 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
 
       // Sized for a full hour of workspace registrations: their backfills draw from the page share
       // below - 400 units for `REGISTRATION_PUBLIC_PER_HOUR` at two units each - and leave about 200
-      // for every other queue and history read. Keep it within the Safe API plan's hourly quota.
+      // for every other queue and history read, transaction syncs included (each caller is capped by
+      // `SYNC_PER_CALLER_PER_HOUR`). Keep it within the Safe API plan's hourly quota.
       BUDGET_GLOBAL_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_API_BUDGET_GLOBAL_PER_HOUR', 750),
       // Share of the hourly budget page reads may spend. The remainder is reserved for next-nonce,
       // which has no stale fallback: once it is refused, no Safe transaction can be allocated a

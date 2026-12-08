@@ -43,7 +43,7 @@ import {
   type ISafeSyncAccount,
   type NetworksEnum,
 } from '@types'
-import { getAddress, isAddress, ZeroAddress } from 'ethers'
+import { getAddress, isAddress } from 'ethers'
 
 const llo = logger.logMeta.bind(null, { service: 'safe-service' })
 
@@ -207,7 +207,7 @@ const SafeServiceModule = {
   /**
    * Store one transaction the Safe service just accepted, read by hash, so the workspace lists it
    * before the next queue pull. It leaves `queueFetchedAt` alone: one hash says nothing about the
-   * rest of the queue.
+   * rest of the queue. Only the API controller sends it, after checking that the Safe is tracked.
    */
   async syncTransaction(network: NetworksEnum, rawAddress: string, safeTxHash: string): Promise<void> {
     SafeServiceModule._assertSupported(network)
@@ -215,21 +215,12 @@ const SafeServiceModule = {
     // Taken before the read, so a queue page fetched before it cannot mark the stored row as removed.
     const fetchedAt = Date.now()
 
-    if (!(await SafeBodyMembersModule.isTrackedOrRegistered(address, network))) {
-      throw new SafeReadError(ISafeErrorCode.notFound, 'Safe is not tracked', 404)
-    }
-
-    const response = await SafeServiceModule._fetchWithBudget<{
-      safe?: unknown
-      gasToken?: unknown
-      refundReceiver?: unknown
-    }>(network, `/v2/multisig-transactions/${safeTxHash}/`)
+    const response = await SafeServiceModule._fetchWithBudget<{ safe?: unknown } | null>(
+      network,
+      `/v2/multisig-transactions/${safeTxHash}/`,
+    )
     const safe = response?.safe
-    const transaction = parseTransaction({
-      ...response,
-      gasToken: response?.gasToken === null ? ZeroAddress : response?.gasToken,
-      refundReceiver: response?.refundReceiver === null ? ZeroAddress : response?.refundReceiver,
-    })
+    const transaction = parseTransaction(response)
     if (transaction == null || typeof safe !== 'string' || !isAddress(safe)) {
       throw new SafeReadError(
         ISafeErrorCode.invalidResponse,

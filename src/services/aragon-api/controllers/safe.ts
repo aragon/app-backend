@@ -110,18 +110,14 @@ const SafeController = {
     const allowed = await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.SYNC_PER_CALLER_PER_HOUR, now)
     assertExposable(allowed, ErrorKeyEnum.safeRateLimited, 429, 'Safe sync caller limit reached')
 
-    const result = await SafeReadRequestModule.send({
+    // `send` throws when the worker does not answer or answers with an error.
+    await SafeReadRequestModule.send({
       sentAt: now,
       network,
       address,
       safeTxHash,
       kind: ISafeReadKind.syncTransaction,
     })
-    assertExposable(
-      result != null && typeof result === 'object' && 'synced' in result && result.synced === true,
-      ErrorKeyEnum.safeInvalidResponse,
-      502,
-    )
   },
 
   async getNextNonce(network: IQueueSafeRead['network'], address: string): Promise<ISafeNextNonceResponse> {

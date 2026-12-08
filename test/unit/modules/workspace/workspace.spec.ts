@@ -827,10 +827,10 @@ describe('Module: Workspace', () => {
     expect(warn.calledOnceWith('Unable to queue the Safe pull' as any)).to.equal(true)
   })
 
-  it('lists a newly proposed hash immediately after syncing it while the Safe queue is fresh', async () => {
+  /** A tracked Safe whose queue was just pulled, so listing it queues no refresh, and a gateway answering syncs. */
+  async function setUpFreshSafeSync(safeTxHash: string) {
     const { network, address } = SCOPE[0]
     const id = Models.SafeAccount.buildId(network, address)
-    const safeTxHash = `0x${'a'.repeat(64)}`
     const queueFetchedAt = new Date()
     await Models.SafeAccount.create({
       id,
@@ -850,8 +850,22 @@ describe('Module: Workspace', () => {
     }
     const get = sandbox.stub(SafeTxServiceModule, 'get').resolves(upstreamTransaction)
     const api = supertest(createApp().callback())
-    const list = () => api.post('/v2/workspaces/query/transactions').send({ accounts: [SCOPE[0]] })
-    const sync = () => api.post(`/v2/safe/${network}/${address}/transactions/${safeTxHash}/sync`)
+
+    return {
+      id,
+      queueFetchedAt,
+      send,
+      get,
+      upstreamTransaction,
+      list: () => api.post('/v2/workspaces/query/transactions').send({ accounts: [SCOPE[0]] }),
+      sync: () => api.post(`/v2/safe/${network}/${address}/transactions/${safeTxHash}/sync`),
+    }
+  }
+
+  it('lists a newly proposed hash immediately after syncing it while the Safe queue is fresh', async () => {
+    const { network } = SCOPE[0]
+    const safeTxHash = `0x${'a'.repeat(64)}`
+    const { id, queueFetchedAt, send, get, upstreamTransaction, list, sync } = await setUpFreshSafeSync(safeTxHash)
 
     expect((await list()).body.data).to.deep.equal([])
     expect(send.called).to.equal(false)
@@ -872,31 +886,6 @@ describe('Module: Workspace', () => {
     expect(send.calledWith(EnumQueueName.safeRefresh)).to.equal(false)
     expect(get.alwaysCalledWith(network, `/v2/multisig-transactions/${safeTxHash}/`)).to.equal(true)
   })
-
-  /** A tracked Safe whose queue was just pulled, so listing it queues no refresh, and a gateway answering syncs. */
-  async function setUpFreshSafeSync(safeTxHash: string) {
-    const { network, address } = SCOPE[0]
-    await Models.SafeAccount.create({
-      id: Models.SafeAccount.buildId(network, address),
-      network,
-      safeAddress: address,
-      tracked: true,
-      queueFetchedAt: new Date(),
-      queueComplete: true,
-    })
-    sandbox.stub(SafeChainReaderModule, 'readNonce').resolves('0')
-    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
-    send.withArgs(EnumQueueName.safeRead).callsFake(async (_, job) => SafeGateway.read(job.params))
-    sandbox
-      .stub(SafeTxServiceModule, 'get')
-      .resolves({ ...safeTx(safeTxHash, '1', '2026-09-02T00:00:00Z', A), safe: address, proposer: A })
-    const api = supertest(createApp().callback())
-
-    return {
-      list: () => api.post('/v2/workspaces/query/transactions').send({ accounts: [SCOPE[0]] }),
-      sync: () => api.post(`/v2/safe/${network}/${address}/transactions/${safeTxHash}/sync`),
-    }
-  }
 
   it('keeps listing a synced hash when an older complete queue page that omits it is written afterwards', async () => {
     const { network, address } = SCOPE[0]
