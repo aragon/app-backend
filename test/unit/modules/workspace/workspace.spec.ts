@@ -11,12 +11,15 @@ import logger from '@logger'
 import ErrorMiddleware from '@middlewares/error'
 import BottleneckModule from '@modules/bottleneck'
 import ProviderModule from '@modules/provider'
+import SafeChainReaderModule from '@modules/safe/safeChainReader'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
+import SafeTransactionsModule from '@modules/safe/safeTransactions'
+import SafeTxServiceModule from '@modules/safeTxService'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import WorkspacePendingTransactions from '@modules/workspace/pendingTransactions'
 import { WORKSPACE_TODO_LIMIT } from '@modules/workspace/todo'
-import { BaseGovernance, MemberGovernanceFactory } from '@src/governance'
 import { SafeGateway } from '@services/aragon-gateway/safe'
+import { BaseGovernance, MemberGovernanceFactory } from '@src/governance'
 import { DaoList } from '@test/mock/fakeDao'
 import { ProposalList } from '@test/mock/fakeProposal'
 import { fakeSettings } from '@test/mock/fakeSettings'
@@ -24,8 +27,8 @@ import { FakeToken } from '@test/mock/fakeToken'
 import { FakeTransaction } from '@test/mock/fakeTransaction'
 import { FakeVote } from '@test/mock/fakeVote'
 import {
-  ErrorKeyEnum,
   EnumQueueName,
+  ErrorKeyEnum,
   IPluginInterfaceType,
   IPluginStatus,
   type IQueueSafeRead,
@@ -42,7 +45,7 @@ import {
   VotingBodyBrandIdentity,
 } from '@types'
 import { expect } from 'chai'
-import { id, Interface } from 'ethers'
+import { Interface, id } from 'ethers'
 import Koa from 'koa'
 import bodyParser from 'koa-bodyparser'
 import * as sinon from 'sinon'
@@ -822,6 +825,121 @@ describe('Module: Workspace', () => {
       { account: SCOPE[0], resource: 'transactions', source: 'safe', status: 'available', stale: true },
     ])
     expect(warn.calledOnceWith('Unable to queue the Safe pull' as any)).to.equal(true)
+  })
+
+  it('lists a newly proposed hash immediately after syncing it while the Safe queue is fresh', async () => {
+    const { network, address } = SCOPE[0]
+    const id = Models.SafeAccount.buildId(network, address)
+    const safeTxHash = `0x${'a'.repeat(64)}`
+    const queueFetchedAt = new Date()
+    await Models.SafeAccount.create({
+      id,
+      network,
+      safeAddress: address,
+      tracked: true,
+      queueFetchedAt,
+      queueComplete: true,
+    })
+    sandbox.stub(SafeChainReaderModule, 'readNonce').resolves('0')
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    send.withArgs(EnumQueueName.safeRead).callsFake(async (_, job) => SafeGateway.read(job.params))
+    const upstreamTransaction = {
+      ...safeTx(safeTxHash, '1', '2026-09-02T00:00:00Z', A),
+      safe: address,
+      proposer: A,
+    }
+    const get = sandbox.stub(SafeTxServiceModule, 'get').resolves(upstreamTransaction)
+    const api = supertest(createApp().callback())
+    const list = () => api.post('/v2/workspaces/query/transactions').send({ accounts: [SCOPE[0]] })
+    const sync = () => api.post(`/v2/safe/${network}/${address}/transactions/${safeTxHash}/sync`)
+
+    expect((await list()).body.data).to.deep.equal([])
+    expect(send.called).to.equal(false)
+    const result = await sync()
+    expect(result.status).to.equal(204)
+    expect(result.headers['cache-control']).to.equal('no-store')
+    expect((await list()).body.data[0]).to.include({ safeTxHash, confirmations: 0 })
+
+    get.resolves({
+      ...upstreamTransaction,
+      confirmations: [{ owner: A, signature: '0x1234', submissionDate: new Date().toISOString() }],
+    })
+    expect((await sync()).status).to.equal(204)
+    const afterConfirmation = await list()
+    expect(afterConfirmation.body.data).to.have.length(1)
+    expect(afterConfirmation.body.data[0]).to.include({ safeTxHash, confirmations: 1 })
+    expect((await Models.SafeAccount.findOne({ id }))?.queueFetchedAt).to.deep.equal(queueFetchedAt)
+    expect(send.calledWith(EnumQueueName.safeRefresh)).to.equal(false)
+    expect(get.alwaysCalledWith(network, `/v2/multisig-transactions/${safeTxHash}/`)).to.equal(true)
+  })
+
+  /** A tracked Safe whose queue was just pulled, so listing it queues no refresh, and a gateway answering syncs. */
+  async function setUpFreshSafeSync(safeTxHash: string) {
+    const { network, address } = SCOPE[0]
+    await Models.SafeAccount.create({
+      id: Models.SafeAccount.buildId(network, address),
+      network,
+      safeAddress: address,
+      tracked: true,
+      queueFetchedAt: new Date(),
+      queueComplete: true,
+    })
+    sandbox.stub(SafeChainReaderModule, 'readNonce').resolves('0')
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves()
+    send.withArgs(EnumQueueName.safeRead).callsFake(async (_, job) => SafeGateway.read(job.params))
+    sandbox
+      .stub(SafeTxServiceModule, 'get')
+      .resolves({ ...safeTx(safeTxHash, '1', '2026-09-02T00:00:00Z', A), safe: address, proposer: A })
+    const api = supertest(createApp().callback())
+
+    return {
+      list: () => api.post('/v2/workspaces/query/transactions').send({ accounts: [SCOPE[0]] }),
+      sync: () => api.post(`/v2/safe/${network}/${address}/transactions/${safeTxHash}/sync`),
+    }
+  }
+
+  it('keeps listing a synced hash when an older complete queue page that omits it is written afterwards', async () => {
+    const { network, address } = SCOPE[0]
+    const safeTxHash = `0x${'a'.repeat(64)}`
+    const { list, sync } = await setUpFreshSafeSync(safeTxHash)
+    const pulledBeforeSync = Date.now() - 1000
+
+    expect((await sync()).status).to.equal(204)
+    await SafeTransactionsModule.reconcileQueue(network, address, [], pulledBeforeSync, true)
+
+    expect((await list()).body.data.map((row: { safeTxHash: string }) => row.safeTxHash)).to.deep.equal([safeTxHash])
+  })
+
+  it('lists a removed hash again once it is proposed and synced again', async () => {
+    const safeTxHash = `0x${'a'.repeat(64)}`
+    const { list, sync } = await setUpFreshSafeSync(safeTxHash)
+    await addPending(SCOPE[0], safeTxHash, '1', {
+      state: ISafeTransactionState.removed,
+      refreshedAt: new Date(Date.now() - 60_000),
+    })
+    expect((await list()).body.data).to.deep.equal([])
+
+    expect((await sync()).status).to.equal(204)
+
+    expect((await list()).body.data.map((row: { safeTxHash: string }) => row.safeTxHash)).to.deep.equal([safeTxHash])
+  })
+
+  it('rejects untracked Safes and enforces the caller limit before sending a sync to the gateway', async () => {
+    const { network, address } = SCOPE[0]
+    const safeTxHash = `0x${'a'.repeat(64)}`
+    const send = sandbox.stub(RabbitMQHelper, 'sendMessage').resolves({ synced: true })
+    sandbox.stub(config.SAFE_API, 'SYNC_PER_CALLER_PER_HOUR').value(1)
+    const api = supertest(createApp().callback())
+    const sync = (caller: string) =>
+      api.post(`/v2/safe/${network}/${address}/transactions/${safeTxHash}/sync`).set('x-vercel-forwarded-for', caller)
+
+    expect((await sync('192.0.2.1')).status).to.equal(404)
+    expect(send.called).to.equal(false)
+    await Models.SafeAccount.track(network, address)
+    expect((await sync('192.0.2.1')).status).to.equal(204)
+    expect((await sync('192.0.2.1')).status).to.equal(429)
+    expect((await sync('192.0.2.2')).status).to.equal(204)
+    expect(send.callCount).to.equal(2)
   })
 
   it('keeps proposal filters scoped without reading Safes', async () => {

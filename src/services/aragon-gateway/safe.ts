@@ -43,6 +43,16 @@ export const SafeGateway = {
           })
         case ISafeReadKind.nextNonce:
           return await SafeServiceModule.readNextNonce(network, address)
+        case ISafeReadKind.syncTransaction:
+          if (params.safeTxHash == null || !/^0x[0-9a-f]{64}$/.test(params.safeTxHash)) {
+            return new SafeReadError(
+              ISafeErrorCode.upstreamError,
+              'Malformed Safe transaction sync request',
+              400,
+            ).toQueueError()
+          }
+          await SafeServiceModule.syncTransaction(network, address, params.safeTxHash)
+          return { synced: true }
         default:
           return new SafeReadError(
             ISafeErrorCode.upstreamError,

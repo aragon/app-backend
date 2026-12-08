@@ -7,6 +7,7 @@
  * `canCreateProposal` already use.
  */
 
+import config from '@config'
 import { Models } from '@dbModels'
 import { assertExposable } from '@errors'
 import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
@@ -100,6 +101,27 @@ const SafeController = {
     assertExposable(row, ErrorKeyEnum.notFound, 404)
 
     return { decoding: row.decoding ?? true, actions: row.actions ?? [], rawActions: row.rawActions ?? [] }
+  },
+
+  async syncTransaction(network: IQueueSafeRead['network'], address: HexAddress, safeTxHash: string, caller: string) {
+    await SafeBodyMembersModule.assertTracked(address, network)
+    const now = Date.now()
+    const budgetId = Models.SafeCache.syncCallerBudgetId(caller, now)
+    const allowed = await Models.SafeCache.consumeBudget(budgetId, config.SAFE_API.SYNC_PER_CALLER_PER_HOUR, now)
+    assertExposable(allowed, ErrorKeyEnum.safeRateLimited, 429, 'Safe sync caller limit reached')
+
+    const result = await SafeReadRequestModule.send({
+      sentAt: now,
+      network,
+      address,
+      safeTxHash,
+      kind: ISafeReadKind.syncTransaction,
+    })
+    assertExposable(
+      result != null && typeof result === 'object' && 'synced' in result && result.synced === true,
+      ErrorKeyEnum.safeInvalidResponse,
+      502,
+    )
   },
 
   async getNextNonce(network: IQueueSafeRead['network'], address: string): Promise<ISafeNextNonceResponse> {

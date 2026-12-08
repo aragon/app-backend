@@ -677,6 +677,7 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       // concurrency, not quota: at low concurrency a 30 s client poll misses it anyway.
       QUEUE_CACHE_TTL: utils.configParser(sourceConfig, 'number', 'SAFE_API_QUEUE_CACHE_TTL', 1000 * 10),
       QUEUE_STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'SAFE_API_QUEUE_STALE_WINDOW', 1000 * 60 * 2),
+      SYNC_PER_CALLER_PER_HOUR: utils.configParser(sourceConfig, 'number', 'SAFE_API_SYNC_PER_CALLER_PER_HOUR', 120),
       // Executed transactions are immutable, so history's *fresh* window is long. The stale window
       // is not: it only backs the fail-open path, and every retained entry is a Mongo document a
       // caller can mint with one budget unit. At 24 h a trickle of distinct filters holds thousands

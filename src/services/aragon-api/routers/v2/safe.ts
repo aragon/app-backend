@@ -1,6 +1,7 @@
 import SafeController from '@api/controllers/safe'
 import SafeSchema from '@api/routers/schema/safe'
 import { SAFE_CACHE_CONTROL_HEADERS, SAFE_HISTORY_CACHE_CONTROL_HEADERS, SAFE_NO_CACHE_CONTROL_HEADERS } from '@config'
+import ClientIpHelper from '@helpers/clientIp'
 import ValidationSchema from '@helpers/validationSchema'
 import Router, { type RouterContext } from '@koa/router'
 import { type HexAddress, type ISafeTransactionState, type NetworksEnum } from '@types'
@@ -34,6 +35,23 @@ async function safeParams(ctx: RouterContext) {
   })
 
   return { network: result.params.network as NetworksEnum, address: getAddress(result.params.address as string) }
+}
+
+async function safeTransactionParams(ctx: RouterContext) {
+  const result = await ValidationSchema.validateRoute(ctx, {
+    params: {
+      network: ctx.params.network as NetworksEnum,
+      address: ctx.params.address as string,
+      safeTxHash: ctx.params.safeTxHash as string,
+    },
+    schemas: { params: SafeSchema.transaction },
+  })
+
+  return {
+    network: result.params.network as NetworksEnum,
+    address: getAddress(result.params.address as string) as HexAddress,
+    safeTxHash: result.params.safeTxHash as string,
+  }
 }
 
 const SafeRouter = {
@@ -138,21 +156,17 @@ const SafeRouter = {
   },
 
   async getTransactionActions(ctx: RouterContext) {
-    const result = await ValidationSchema.validateRoute(ctx, {
-      params: {
-        network: ctx.params.network as NetworksEnum,
-        address: ctx.params.address as string,
-        safeTxHash: ctx.params.safeTxHash as string,
-      },
-      schemas: { params: SafeSchema.transactionActions },
-    })
-
-    const network = result.params.network as NetworksEnum
-    const address = getAddress(result.params.address as string) as HexAddress
-
+    const { network, address, safeTxHash } = await safeTransactionParams(ctx)
     await serve(ctx, SAFE_CACHE_CONTROL_HEADERS, () =>
-      SafeController.getTransactionActions(network, address, result.params.safeTxHash as string),
+      SafeController.getTransactionActions(network, address, safeTxHash),
     )
+  },
+
+  async syncTransaction(ctx: RouterContext) {
+    ctx.set('Cache-Control', SAFE_NO_CACHE_CONTROL_HEADERS)
+    const { network, address, safeTxHash } = await safeTransactionParams(ctx)
+    await SafeController.syncTransaction(network, address, safeTxHash, ClientIpHelper.callerKey(ctx.request.headers))
+    ctx.status = 204
   },
 
   async getNextNonce(ctx: RouterContext) {
@@ -242,6 +256,14 @@ const SafeRouter = {
      * @apiSampleRequest /safe/:network/:address/transactions/:safeTxHash/actions
      */
     router.get('/:network/:address/transactions/:safeTxHash/actions', SafeRouter.getTransactionActions)
+
+    /**
+     * @api {post} /safe/:network/:address/transactions/:safeTxHash/sync Sync one Safe transaction
+     * @apiName SafeSyncTransaction
+     * @apiGroup Safe
+     * @apiDescription Fetches one transaction by hash from Safe for a tracked account, and stores it before returning 204.
+     */
+    router.post('/:network/:address/transactions/:safeTxHash/sync', SafeRouter.syncTransaction)
 
     return router
   },

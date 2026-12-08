@@ -11,6 +11,7 @@ import {
   ISafeErrorCode,
   ISafeReadKind,
   SAFE_ERROR_KEY,
+  SAFE_SYNC_TIMEOUT_MS,
 } from '@types'
 
 /**
@@ -45,13 +46,16 @@ const SafeReadRequestModule = {
       throwExposable(ErrorKeyEnum.safeNotFound)
     }
 
+    const sync = kind === ISafeReadKind.syncTransaction
     const result = await RabbitMQHelper.sendMessage(
       EnumQueueName.safeRead,
       {
-        id: `safe-${kind}-${network}-${address}-${String(limit)}-${String(offset)}-${params.to ?? ''}-${params.nonceGte ?? ''}-${params.nonceLte ?? ''}`,
+        id: sync
+          ? `safe-${kind}-${network}-${address}-${params.safeTxHash}`
+          : `safe-${kind}-${network}-${address}-${String(limit)}-${String(offset)}-${params.to ?? ''}-${params.nonceGte ?? ''}-${params.nonceLte ?? ''}`,
         params,
       },
-      { waitResponse: true, timeout: config.RABBITMQ.TIMEOUT },
+      { waitResponse: true, timeout: sync ? SAFE_SYNC_TIMEOUT_MS : config.RABBITMQ.TIMEOUT },
     )
 
     // Null means the consumer never replied - it is down, or the read outran the timeout.

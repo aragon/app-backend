@@ -25,7 +25,7 @@ import SafeCacheModule from '@modules/safe/safeCache'
 import SafeChainReaderModule from '@modules/safe/safeChainReader'
 import { SafeReadError } from '@modules/safe/safeError'
 import SafeProposalReportsModule from '@modules/safe/safeProposalReports'
-import { lowestFreeNonce, parseQueuePage } from '@modules/safe/safeQueueParser'
+import { lowestFreeNonce, parseQueuePage, parseTransaction } from '@modules/safe/safeQueueParser'
 import SafeTransactionsModule from '@modules/safe/safeTransactions'
 import SafeTxServiceModule from '@modules/safeTxService'
 import {
@@ -43,7 +43,7 @@ import {
   type ISafeSyncAccount,
   type NetworksEnum,
 } from '@types'
-import { getAddress } from 'ethers'
+import { getAddress, isAddress, ZeroAddress } from 'ethers'
 
 const llo = logger.logMeta.bind(null, { service: 'safe-service' })
 
@@ -205,6 +205,53 @@ const SafeServiceModule = {
   },
 
   /**
+   * Store one transaction the Safe service just accepted, read by hash, so the workspace lists it
+   * before the next queue pull. It leaves `queueFetchedAt` alone: one hash says nothing about the
+   * rest of the queue.
+   */
+  async syncTransaction(network: NetworksEnum, rawAddress: string, safeTxHash: string): Promise<void> {
+    SafeServiceModule._assertSupported(network)
+    const address = getAddress(rawAddress) as HexAddress
+    // Taken before the read, so a queue page fetched before it cannot mark the stored row as removed.
+    const fetchedAt = Date.now()
+
+    if (!(await SafeBodyMembersModule.isTrackedOrRegistered(address, network))) {
+      throw new SafeReadError(ISafeErrorCode.notFound, 'Safe is not tracked', 404)
+    }
+
+    const response = await SafeServiceModule._fetchWithBudget<{
+      safe?: unknown
+      gasToken?: unknown
+      refundReceiver?: unknown
+    }>(network, `/v2/multisig-transactions/${safeTxHash}/`)
+    const safe = response?.safe
+    const transaction = parseTransaction({
+      ...response,
+      gasToken: response?.gasToken === null ? ZeroAddress : response?.gasToken,
+      refundReceiver: response?.refundReceiver === null ? ZeroAddress : response?.refundReceiver,
+    })
+    if (transaction == null || typeof safe !== 'string' || !isAddress(safe)) {
+      throw new SafeReadError(
+        ISafeErrorCode.invalidResponse,
+        'Safe transaction response did not match the expected contract',
+        502,
+      )
+    }
+    if (getAddress(safe) !== address || transaction.safeTxHash !== safeTxHash) {
+      throw new SafeReadError(
+        ISafeErrorCode.notFound,
+        'Transaction does not belong to the requested Safe and hash',
+        404,
+      )
+    }
+
+    // An incomplete reconcile only brings a `removed` row with this hash back to live: a hash deleted
+    // upstream and proposed again. Then the same write a queue pull makes.
+    await SafeTransactionsModule.reconcileQueue(network, address, [safeTxHash], fetchedAt, false)
+    await SafeTransactionsModule.record(network, address, [transaction], fetchedAt)
+  },
+
+  /**
    * Pull a tracked Safe's queue and history into the store, through the same cache as the public
    * reads. One history page is a poll and its read errors are only logged; more pages is the one-shot
    * backfill sent on registration or execution, and its read errors throw for the bounded retry.
@@ -267,24 +314,12 @@ const SafeServiceModule = {
     params: Record<string, unknown>,
     reserveFor: 'page' | 'nonce' = 'page',
   ) {
-    const chargedAt = Date.now()
-    if (!(await SafeCacheModule.consumeBudget(chargedAt, reserveFor))) {
-      throw new SafeReadError(ISafeErrorCode.rateLimited, 'Safe read budget for this hour is used up', 429, 300, false)
-    }
-
-    let response: unknown
-    try {
-      response = await SafeTxServiceModule.get(network, `/v2/safes/${address}/multisig-transactions/`, params)
-    } catch (error) {
-      // Refund only a local refusal. The limiter drops jobs past its high water mark without calling
-      // upstream, so that unit was never spent; a genuine upstream 429 carries the same code and
-      // status but did consume quota, and refunding it would undercount real calls.
-      if (SafeReadError.isSafeReadError(error) && !error.reachedUpstream) {
-        await SafeCacheModule.refundBudget(chargedAt)
-      }
-
-      throw error
-    }
+    const response = await SafeServiceModule._fetchWithBudget(
+      network,
+      `/v2/safes/${address}/multisig-transactions/`,
+      params,
+      reserveFor,
+    )
 
     const page = parseQueuePage(response)
     if (page == null) {
@@ -296,6 +331,28 @@ const SafeServiceModule = {
     }
 
     return page
+  },
+
+  /** One upstream read charged to the hourly budget, refunded only when it never left this process. */
+  async _fetchWithBudget<T>(
+    network: NetworksEnum,
+    path: string,
+    params?: Record<string, unknown>,
+    reserveFor: 'page' | 'nonce' = 'page',
+  ): Promise<T> {
+    const chargedAt = Date.now()
+    if (!(await SafeCacheModule.consumeBudget(chargedAt, reserveFor))) {
+      throw new SafeReadError(ISafeErrorCode.rateLimited, 'Safe read budget for this hour is used up', 429, 300, false)
+    }
+    try {
+      return await SafeTxServiceModule.get<T>(network, path, params)
+    } catch (error) {
+      // A local refusal spent nothing. An upstream 429 still spent a call.
+      if (SafeReadError.isSafeReadError(error) && !error.reachedUpstream) {
+        await SafeCacheModule.refundBudget(chargedAt)
+      }
+      throw error
+    }
   },
 
   /**
