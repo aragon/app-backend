@@ -198,6 +198,7 @@ export interface IConfig {
     INFO_STALE_WINDOW: number
     QUEUE_CACHE_TTL: number
     QUEUE_STALE_WINDOW: number
+    SYNC_PER_CALLER_PER_HOUR: number
     HISTORY_CACHE_TTL: number
     HISTORY_STALE_WINDOW: number
     BUDGET_GLOBAL_PER_HOUR: number
