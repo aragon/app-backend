@@ -41,12 +41,15 @@ export enum EnumQueueName {
   crossChainGasLimit = 'crosschain.gasLimit',
   simulationRun = 'simulation.run',
   sppRuleCondition = 'condition.sppRule',
+  proposalFraudScan = 'proposal.fraud.scan',
   indexerBlockGap = 'indexer.blockGap',
   safeAssets = 'safe.assets',
   safeRead = 'safe.read',
   safeRefresh = 'safe.refresh',
   safeTrack = 'safe.track',
   safeTransactionActions = 'safe.transaction.actions',
+  pluginUpdateWatch = 'plugin.update.watch',
+  pluginUpdateWatchDeadLetter = 'plugin.update.watch.dead',
 }
 
 export type IQueueSimulation = ITenderlyRequest
@@ -59,6 +62,15 @@ export interface IQueueSppRuleCondition {
 
 export interface ISppRuleConditionQueueResponse {
   rulesByCondition: Record<string, ISppConditionRuleResponse[]>
+}
+
+export interface IQueueProposalFraudScan {
+  id: string
+}
+
+/** The PluginUpdateAlert id. The indexer saves the alert before it publishes this. */
+export interface IQueuePluginUpdateWatch {
+  id: string
 }
 
 export interface IQueueIndexerBlockGap {
