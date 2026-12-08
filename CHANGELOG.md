@@ -1,3 +1,8 @@
+## [0.47.1](https://github.com/aragon/app-backend/compare/v0.47.0...v0.47.1) (2026-12-08)
+
+### Bug Fixes
+
+* **APP-1519:** Show a newly proposed Safe transaction in the workspace right away ([#1731](https://github.com/aragon/app-backend/issues/1731)) ([613b6cc](https://github.com/aragon/app-backend/commit/613b6cc9d18be0a14e266b4e1d47c408ff41db11))
 ## [0.47.0](https://github.com/aragon/app-backend/compare/v0.46.0...v0.47.0) (2026-12-07)
 
 ### Features
