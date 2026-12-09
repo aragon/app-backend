@@ -22,7 +22,7 @@ const SafeSchema = {
 
   // A `safeTxHash` is a 32-byte EIP-712 digest, so the shape is fixed and anything else cannot name
   // a row we hold. Rows store it lowercase.
-  transactionActions: Joi.object({
+  transaction: Joi.object({
     network: Joi.string()
       .valid(...Object.values(NetworksEnum))
       .required(),

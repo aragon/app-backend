@@ -24,7 +24,11 @@ export enum ISafeReadKind {
   queue = 'queue',
   history = 'history',
   nextNonce = 'next-nonce',
+  syncTransaction = 'sync-transaction',
 }
+
+/** How long the API waits for a workspace sync after an accepted Safe signature. */
+export const SAFE_SYNC_TIMEOUT_MS = 4_500
 
 /**
  * Failure vocabulary of `/v2/safe/*`. The values are the app's `SafeServiceErrorCode` verbatim so
@@ -276,6 +280,8 @@ export interface IQueueSafeRead {
   /** History only: inclusive nonce window, decimal strings to preserve uint256 precision. */
   nonceGte?: string
   nonceLte?: string
+  /** Required only for a transaction sync. */
+  safeTxHash?: string
 }
 
 /**
@@ -291,4 +297,9 @@ export interface ISafeReadError {
   }
 }
 
-export type ISafeReadResult = ISafeInfoResponse | ISafeQueueResponse | ISafeNextNonceResponse | ISafeReadError
+export type ISafeReadResult =
+  | ISafeInfoResponse
+  | ISafeQueueResponse
+  | ISafeNextNonceResponse
+  | { synced: true }
+  | ISafeReadError

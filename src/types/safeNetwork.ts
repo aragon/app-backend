@@ -22,6 +22,7 @@ export const safeTxServiceShortNames: Partial<Record<NetworksEnum, string>> = {
   [NetworksEnum.katanaMainnet]: 'katana',
   [NetworksEnum.hemiMainnet]: 'hemi',
   [NetworksEnum.monadMainnet]: 'monad',
+  [NetworksEnum.robinhoodMainnet]: 'robinhood',
   [NetworksEnum.bnbMainnet]: 'bnb',
 }
 

@@ -11,8 +11,8 @@ import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
 import SafeChainReaderModule from '@modules/safe/safeChainReader'
 import { SafeReadError } from '@modules/safe/safeError'
 import * as SafeQueueParserModule from '@modules/safe/safeQueueParser'
-import SafeTransactionsModule from '@modules/safe/safeTransactions'
 import SafeServiceModule from '@modules/safe/safeService'
+import SafeTransactionsModule from '@modules/safe/safeTransactions'
 import { ISafeErrorCode, ISafeReadKind, ISafeSource, NetworksEnum } from '@types'
 import { expect } from 'chai'
 import { Interface } from 'ethers'
@@ -170,6 +170,51 @@ describe('Module: safe/safeService', () => {
   })
 
   afterEach(() => sandbox.restore())
+
+  describe('sync transaction by hash', () => {
+    const hash = `0x${'a'.repeat(64)}`
+    const response = { ...transaction(6), safe: ADDRESS }
+
+    it('reads the hash fresh, past the cache, and records the parsed row', async () => {
+      const { service, txService, transactions, cache } = loadService()
+      txService.get.resolves(response)
+
+      await service.syncTransaction(NETWORK, ADDRESS, hash)
+
+      expect(txService.get.calledOnceWith(NETWORK, `/v2/multisig-transactions/${hash}/`)).to.equal(true)
+      expect(cache.read.called).to.equal(false)
+      expect(transactions.record.firstCall.args[2].map((row: { safeTxHash: string }) => row.safeTxHash)).to.deep.equal([
+        hash,
+      ])
+    })
+
+    it('rejects a valid upstream transaction for another Safe or hash before storing it', async () => {
+      const { service, txService, transactions } = loadService()
+
+      txService.get.resolves({ ...response, safe: OWNER })
+      await expect(service.syncTransaction(NETWORK, ADDRESS, hash)).to.be.rejectedWith(
+        'Transaction does not belong to the requested Safe and hash',
+      )
+      txService.get.resolves({ ...response, safeTxHash: `0x${'b'.repeat(64)}` })
+      await expect(service.syncTransaction(NETWORK, ADDRESS, hash)).to.be.rejectedWith(
+        'Transaction does not belong to the requested Safe and hash',
+      )
+      expect(transactions.record.called).to.equal(false)
+    })
+
+    it('uses the shared budget and returns the upstream failure without a stale fallback', async () => {
+      const { service, cache, txService, transactions } = loadService()
+
+      cache.consumeBudget.resolves(false)
+      await expect(service.syncTransaction(NETWORK, ADDRESS, hash)).to.be.rejectedWith('budget')
+      expect(txService.get.called).to.equal(false)
+
+      cache.consumeBudget.resolves(true)
+      txService.get.rejects(new SafeReadError(ISafeErrorCode.notFound, 'not indexed upstream', 404))
+      await expect(service.syncTransaction(NETWORK, ADDRESS, hash)).to.be.rejectedWith('not indexed upstream')
+      expect(transactions.record.called).to.equal(false)
+    })
+  })
 
   it('serves info from cache after the first chain read', async () => {
     const { service, cache, chain } = loadService()

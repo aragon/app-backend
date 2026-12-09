@@ -95,6 +95,10 @@ export default class SafeCache extends Model {
     return `safe|budget|global|${this.hourBucket(now)}`
   }
 
+  static syncCallerBudgetId(caller: string, now: number): string {
+    return `safe|budget|sync-caller|${caller}|${this.hourBucket(now)}`
+  }
+
   /** The hourly count of Safes workspaces registered. A separate bucket: it limits registrations, not upstream calls. */
   static registrationBudgetId(now: number): string {
     return `safe|budget|registration|${this.hourBucket(now)}`
