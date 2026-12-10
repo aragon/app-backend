@@ -403,7 +403,7 @@ describe('AragonDao: memberInfo', () => {
         tokenAddress: '0xTokenAddress',
       } as any)
       const settingsStub = sandbox.stub(Models.Setting, 'findActive').resolves({
-        minParticipation: 100,
+        minProposerVotingPower: '100',
       } as any)
 
       const getVotesStub = sandbox.stub(GovernanceErc20Helper, 'getVotes').resolves(0n)
@@ -434,7 +434,7 @@ describe('AragonDao: memberInfo', () => {
       } as any)
 
       const settingsStub = sandbox.stub(Models.Setting, 'findActive').resolves({
-        minParticipation: 100,
+        minProposerVotingPower: '100',
       } as any)
 
       const getVotesStub = sandbox.stub(GovernanceErc20Helper, 'getVotes').resolves(0n)
@@ -453,7 +453,55 @@ describe('AragonDao: memberInfo', () => {
       expect(result).to.be.false
     })
 
-    it('should return false for tokenVoting when voting power is less than minimum participation', async () => {
+    it('should return true for tokenVoting without tokens when the proposer threshold is 0', async () => {
+      sandbox.stub(Models.Plugin, 'findByAddress').resolves({
+        daoAddress: '0xDaoAddress',
+        address: '0xPluginAddress',
+        network: NetworksEnum.ethereumSepolia,
+        interfaceType: IPluginInterfaceType.tokenVoting,
+        tokenAddress: '0xTokenAddress',
+      } as any)
+      sandbox
+        .stub(Models.Setting, 'findActive')
+        .resolves({ minProposerVotingPower: '0', minParticipation: 150000 } as any)
+      const getVotesStub = sandbox.stub(GovernanceErc20Helper, 'getVotes').resolves(0n)
+      const getBalanceStub = sandbox.stub(Web3Helper, 'getERC20Balance').resolves(0n)
+
+      const result = await MemberInfo.canCreateProposal(
+        '0xPluginAddress',
+        '0xMemberAddress',
+        NetworksEnum.ethereumSepolia,
+      )
+
+      expect(getVotesStub.called).to.be.false
+      expect(getBalanceStub.called).to.be.false
+      expect(result).to.be.true
+    })
+
+    it('should compare tokenVoting against the proposer threshold, not the minimum participation', async () => {
+      sandbox.stub(Models.Plugin, 'findByAddress').resolves({
+        daoAddress: '0xDaoAddress',
+        address: '0xPluginAddress',
+        network: NetworksEnum.ethereumSepolia,
+        interfaceType: IPluginInterfaceType.tokenVoting,
+        tokenAddress: '0xTokenAddress',
+      } as any)
+      sandbox
+        .stub(Models.Setting, 'findActive')
+        .resolves({ minProposerVotingPower: '1000000000000000000000', minParticipation: 150000 } as any)
+      sandbox.stub(GovernanceErc20Helper, 'getVotes').resolves(999999999999999999999n)
+      sandbox.stub(Web3Helper, 'getERC20Balance').resolves(0n)
+
+      const result = await MemberInfo.canCreateProposal(
+        '0xPluginAddress',
+        '0xMemberAddress',
+        NetworksEnum.ethereumSepolia,
+      )
+
+      expect(result).to.be.false
+    })
+
+    it('should return false for tokenVoting when voting power and balance are below the proposer threshold', async () => {
       const pluginStub = sandbox.stub(Models.Plugin, 'findByAddress').resolves({
         daoAddress: '0xDaoAddress',
         address: '0xPluginAddress',
@@ -463,7 +511,7 @@ describe('AragonDao: memberInfo', () => {
       } as any)
 
       const settingsStub = sandbox.stub(Models.Setting, 'findActive').resolves({
-        minParticipation: 100,
+        minProposerVotingPower: '100',
       } as any)
 
       const getVotesStub = sandbox.stub(GovernanceErc20Helper, 'getVotes').resolves(50n)
@@ -481,7 +529,7 @@ describe('AragonDao: memberInfo', () => {
       expect(result).to.be.false
     })
 
-    it('should return true for tokenVoting when voting power is greater than minimum participation', async () => {
+    it('should return true for tokenVoting when voting power reaches the proposer threshold', async () => {
       const pluginStub = sandbox.stub(Models.Plugin, 'findByAddress').resolves({
         daoAddress: '0xDaoAddress',
         address: '0xPluginAddress',
@@ -491,7 +539,7 @@ describe('AragonDao: memberInfo', () => {
       } as any)
 
       const settingsStub = sandbox.stub(Models.Setting, 'findActive').resolves({
-        minParticipation: 100,
+        minProposerVotingPower: '100',
       } as any)
 
       const getVotesStub = sandbox.stub(GovernanceErc20Helper, 'getVotes').resolves(150n)
@@ -912,7 +960,7 @@ describe('AragonDao: memberInfo', () => {
       expect(result).to.be.false
     })
 
-    it('should return false for lockToVote when both votingPower and requiredVotingPower are 0', async () => {
+    it('should return true for lockToVote when no lock is required', async () => {
       const pluginStub = sandbox.stub(Models.Plugin, 'findByAddress').resolves({
         daoAddress: '0xDaoAddress',
         address: '0xPluginAddress',
@@ -939,7 +987,7 @@ describe('AragonDao: memberInfo', () => {
       expect(settingsStub.calledOnce).to.be.true
       expect(getLockedBalanceStub.calledOnce).to.be.true
       expect(getRequiredVotingPowerStub.calledOnce).to.be.true
-      expect(result).to.be.false
+      expect(result).to.be.true
     })
 
     it('should return false for lockToVote when votingPower is null', async () => {
