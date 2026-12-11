@@ -102,12 +102,22 @@ const ProxyContractHelper = {
     network: NetworksEnum,
     // Callers that know which standard they are talking to can narrow this. A beacon is defined by
     // implementation() alone, so asking it for getImplementation() first risks an unrelated answer.
-    signatures: readonly ('getImplementation' | 'implementation')[] = ['getImplementation', 'implementation'],
+    // masterCopy() is how a Safe proxy answers for its singleton, which it keeps in storage slot 0
+    // rather than in an EIP-1967 slot.
+    signatures: readonly ('getImplementation' | 'implementation' | 'masterCopy')[] = [
+      'getImplementation',
+      'implementation',
+      'masterCopy',
+    ],
   ): Promise<HexAddress | null> {
     const provider = ProviderModule.getAnyRpcProvider(network)
     const contract = new Contract(
       address,
-      ['function implementation() view returns (address)', 'function getImplementation() view returns (address)'],
+      [
+        'function implementation() view returns (address)',
+        'function getImplementation() view returns (address)',
+        'function masterCopy() view returns (address)',
+      ],
       provider,
     )
 
