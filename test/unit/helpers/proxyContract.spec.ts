@@ -321,6 +321,47 @@ describe('Helpers:ProxyContractHelper', () => {
       expect(result).to.eq(getAddress(IMPL_TWO))
     })
 
+    it('should resolve a Safe proxy through masterCopy', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves('0x6080604052')
+
+      const result = await mockHelper({
+        getImplementation: sandbox.stub().rejects(new Error('Method not found')),
+        implementation: sandbox.stub().rejects(new Error('Method not found')),
+        masterCopy: sandbox.stub().resolves(IMPL_ONE),
+      })._fallBackImplementationViaViewCall('0xSafeProxy', NetworksEnum.ethereumMainnet)
+
+      expect(result).to.eq(getAddress(IMPL_ONE))
+    })
+
+    it('should not ask for masterCopy when the caller narrows the signatures', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves('0x6080604052')
+      const masterCopyStub = sandbox.stub().resolves(IMPL_ONE)
+
+      const result = await mockHelper({
+        implementation: sandbox.stub().rejects(new Error('Method not found')),
+        masterCopy: masterCopyStub,
+      })._fallBackImplementationViaViewCall('0xBeacon', NetworksEnum.ethereumMainnet, ['implementation'])
+
+      expect(masterCopyStub.called).to.be.false
+      expect(result).to.be.null
+    })
+
+    it('should reject a masterCopy answer with no deployed code or the zero address', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(null)
+      const noCode = await mockHelper({
+        masterCopy: sandbox.stub().resolves(IMPL_ONE),
+      })._fallBackImplementationViaViewCall('0xSafeProxy', NetworksEnum.ethereumMainnet)
+
+      sandbox.restore()
+      sandbox.stub(ContractHelper, 'getBytecode').resolves('0x6080604052')
+      const zero = await mockHelper({
+        masterCopy: sandbox.stub().resolves(ZeroAddress),
+      })._fallBackImplementationViaViewCall('0xSafeProxy', NetworksEnum.ethereumMainnet)
+
+      expect(noCode).to.be.null
+      expect(zero).to.be.null
+    })
+
     it('should return null when both methods fail', async () => {
       sandbox.stub(ContractHelper, 'getBytecode').resolves('0x6080604052')
 
