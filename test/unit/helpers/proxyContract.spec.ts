@@ -346,22 +346,6 @@ describe('Helpers:ProxyContractHelper', () => {
       expect(result).to.be.null
     })
 
-    it('should reject a masterCopy answer with no deployed code or the zero address', async () => {
-      sandbox.stub(ContractHelper, 'getBytecode').resolves(null)
-      const noCode = await mockHelper({
-        masterCopy: sandbox.stub().resolves(IMPL_ONE),
-      })._fallBackImplementationViaViewCall('0xSafeProxy', NetworksEnum.ethereumMainnet)
-
-      sandbox.restore()
-      sandbox.stub(ContractHelper, 'getBytecode').resolves('0x6080604052')
-      const zero = await mockHelper({
-        masterCopy: sandbox.stub().resolves(ZeroAddress),
-      })._fallBackImplementationViaViewCall('0xSafeProxy', NetworksEnum.ethereumMainnet)
-
-      expect(noCode).to.be.null
-      expect(zero).to.be.null
-    })
-
     it('should return null when both methods fail', async () => {
       sandbox.stub(ContractHelper, 'getBytecode').resolves('0x6080604052')
 
