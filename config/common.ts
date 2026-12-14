@@ -600,6 +600,35 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       URI: utils.configParser(sourceConfig, 'string', 'FOUR_BYTE_URI', 'https://www.4byte.directory/api/v1'),
     },
 
+    /**
+     * Wallet valuation ("TVL") for accounts that are not indexed yet, e.g. the Safes suggested to a wallet. The
+     * provider hides behind `ValuationModule` and is picked by `PROVIDER`, so swapping it is a config change plus one
+     * provider file. Zerion is the first one; its free plan allows 3 requests per second.
+     *
+     * The endpoint is public and every cache miss costs one provider call: the cache protects the quota in the
+     * steady state, the hourly budgets (global and per caller) cap a burst of new addresses.
+     */
+    VALUATION: {
+      PROVIDER: utils.configParser(sourceConfig, 'string', 'VALUATION_PROVIDER', 'zerion'),
+      ZERION_API_KEY: utils.configParser(sourceConfig, 'string', 'ZERION_API_KEY', null),
+      ZERION_BASE_URI: utils.configParser(sourceConfig, 'string', 'ZERION_BASE_URI', 'https://api.zerion.io/v1'),
+      TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TIMEOUT', 10000),
+      MAX_CONCURRENT: utils.configParser(sourceConfig, 'number', 'VALUATION_MAX_CONCURRENT', 2),
+      // 350 ms keeps the limiter under the 3 requests per second of the Zerion free plan.
+      MIN_TIME: utils.configParser(sourceConfig, 'number', 'VALUATION_MIN_TIME', 350),
+      HIGH_WATER: utils.configParser(sourceConfig, 'number', 'VALUATION_HIGH_WATER', 100),
+      // A value only has to show that an account is in use, so it can be old.
+      CACHE_TTL: utils.configParser(sourceConfig, 'number', 'VALUATION_CACHE_TTL', 1000 * 60 * 30),
+      STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'VALUATION_STALE_WINDOW', 1000 * 60 * 60 * 6),
+      BUDGET_GLOBAL_PER_HOUR: utils.configParser(sourceConfig, 'number', 'VALUATION_BUDGET_GLOBAL_PER_HOUR', 500),
+      BUDGET_PER_CALLER_PER_HOUR: utils.configParser(
+        sourceConfig,
+        'number',
+        'VALUATION_BUDGET_PER_CALLER_PER_HOUR',
+        100,
+      ),
+    },
+
     PINATA: {
       JWT: utils.configParser(sourceConfig, 'string', 'PINATA_JWT', null),
       GATEWAY_URI: utils.configParser(

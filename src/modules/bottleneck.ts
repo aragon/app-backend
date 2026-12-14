@@ -18,6 +18,7 @@ class BottleneckModule {
   static crossChainGasLimiter: Bottleneck | null = null
   static telegramSearchLimiter: Bottleneck | null = null
   static safeApiLimiter: Bottleneck | null = null
+  static valuationLimiter: Bottleneck | null = null
 
   static getNodeLimiter(network: NetworksEnum) {
     if (!this.nodeLimiters[network]) {
@@ -167,6 +168,19 @@ class BottleneckModule {
       })
     }
     return this.telegramSearchLimiter
+  }
+
+  /** Paces the wallet valuation provider; past `highWater` new calls are rejected instead of queued. */
+  static getValuationLimiter() {
+    if (!this.valuationLimiter) {
+      this.valuationLimiter = new Bottleneck({
+        maxConcurrent: config.VALUATION.MAX_CONCURRENT,
+        minTime: config.VALUATION.MIN_TIME,
+        highWater: config.VALUATION.HIGH_WATER,
+        strategy: Bottleneck.strategy.OVERFLOW,
+      })
+    }
+    return this.valuationLimiter
   }
 
   /**

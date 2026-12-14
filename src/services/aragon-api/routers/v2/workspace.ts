@@ -30,6 +30,16 @@ const WorkspaceRouter = {
     ctx.body = await WorkspaceController.getAccounts(await readRequest(ctx, WorkspaceSchema.accounts))
   },
 
+  async getValuations(ctx: RouterContext) {
+    const request = await readRequest(ctx, WorkspaceSchema.valuations)
+    const caller = ClientIpHelper.callerKey(ctx.request.headers)
+    if (caller === UNKNOWN_CALLER) {
+      // Every such request shares one caller limit: check what strips the client IP on the way, as for `/track`.
+      logger.warn('Workspace valuations request without a readable client IP', llo({}))
+    }
+    ctx.body = await WorkspaceController.getValuations(request, caller)
+  },
+
   async getGovernances(ctx: RouterContext) {
     ctx.body = await WorkspaceController.getGovernances(await readRequest(ctx, WorkspaceSchema.governances))
   },
@@ -82,6 +92,20 @@ const WorkspaceRouter = {
     router.post('/query/proposals', WorkspaceRouter.getProposals)
     router.post('/query/members', WorkspaceRouter.getMembers)
     router.post('/query/todo', WorkspaceRouter.getTodo)
+
+    /**
+     * @api {post} /workspaces/query/valuations Total value of the wallet behind each account
+     * @apiName WorkspaceValuations
+     * @apiGroup Workspace
+     * @apiDescription Max 50 accounts, DAOs and Safes alike, indexed or not. The value is the total of the whole
+     * wallet address across every chain the provider covers (DeFi positions included), not of one network, so the
+     * same address on two networks shows the same value. One entry per account, with `status`: `available` (with
+     * `tvl: { usd, asOf }`, `asOf` can be up to half an hour old), `unsupported` (a testnet; no provider call is
+     * made) or `unavailable` (with `error.code` and, when known, `error.retryAfter` in seconds: ask again later).
+     * A failed account never fails the request. Match entries by network and address: the list is de-duplicated
+     * and the addresses are checksummed.
+     */
+    router.post('/query/valuations', WorkspaceRouter.getValuations)
 
     /**
      * @api {post} /workspaces/track Register the Safes of a workspace for tracking
