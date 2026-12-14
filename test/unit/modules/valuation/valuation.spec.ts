@@ -16,11 +16,13 @@ const SAFE_A = '0xd84C233A7D1578021d21E39785439bEdDB165F3D'
 // The module checksums the addresses it reads, so stubs must be keyed by the checksummed form.
 const SAFE_B = getAddress('0x0000000000000000000000000000000000000b0b')
 const CALLER = '203.0.113.7'
-const TVL = { usd: '1000.00', asOf: '2026-12-11T10:00:00.000Z' }
+const AS_OF = '2026-12-11T10:00:00.000Z'
+// Value per EVM chain id: 1 is Ethereum, 8453 is Base.
+const BALANCES = { usdByChainId: { 1: 1000, 8453: 10 }, asOf: AS_OF }
 
 describe('Module: valuation', () => {
   let sandbox: SinonSandbox
-  let getTotalUsd: sinon.SinonStub
+  let getUsdByChain: sinon.SinonStub
   let consumeBudget: sinon.SinonStub
   let refundBudget: sinon.SinonStub
   let read: sinon.SinonStub
@@ -32,7 +34,7 @@ describe('Module: valuation', () => {
     sandbox.stub(logger, 'error')
     sandbox.stub(config.VALUATION, 'PROVIDER').value('debank')
     sandbox.stub(DeBankProvider, 'isConfigured').returns(true)
-    getTotalUsd = sandbox.stub(DeBankProvider, 'getTotalUsd').resolves(1234.5)
+    getUsdByChain = sandbox.stub(DeBankProvider, 'getUsdByChain').resolves({ 1: 1234.5, 8453: 10 })
     consumeBudget = sandbox.stub(Models.SafeCache, 'consumeBudget').resolves(true)
     refundBudget = sandbox.stub(Models.SafeCache, 'refundBudget').resolves()
     read = sandbox.stub(Models.SafeCache, 'read').resolves(null)
@@ -42,7 +44,7 @@ describe('Module: valuation', () => {
 
   afterEach(() => sandbox.restore())
 
-  it('reads the wallet once per address and reports it for every network the address is on', async () => {
+  it('reads the wallet once per address and reports the value of each network the address is on', async () => {
     const result = await ValuationModule.resolve(
       [
         { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never },
@@ -51,11 +53,32 @@ describe('Module: valuation', () => {
       CALLER,
     )
 
-    expect(getTotalUsd.calledOnce).to.equal(true)
+    expect(getUsdByChain.calledOnce).to.equal(true)
     expect(result.map(({ network, status, tvl }) => ({ network, status, usd: tvl?.usd }))).to.deep.equal([
       { network: NetworksEnum.ethereumMainnet, status: 'available', usd: '1234.50' },
-      { network: NetworksEnum.baseMainnet, status: 'available', usd: '1234.50' },
+      { network: NetworksEnum.baseMainnet, status: 'available', usd: '10.00' },
     ])
+  })
+
+  it('reports zero for a covered network where the address holds nothing', async () => {
+    const [account] = await ValuationModule.resolve(
+      [{ network: NetworksEnum.arbitrumMainnet, address: SAFE_A as never }],
+      CALLER,
+    )
+
+    expect(account.status).to.equal('available')
+    expect(account.tvl?.usd).to.equal('0.00')
+  })
+
+  it('answers a network the provider does not cover unsupported, without a call or a charge', async () => {
+    const result = await ValuationModule.resolve(
+      [{ network: NetworksEnum.hemiMainnet, address: SAFE_A as never }],
+      CALLER,
+    )
+
+    expect(result).to.deep.equal([{ network: NetworksEnum.hemiMainnet, address: SAFE_A, status: 'unsupported' }])
+    expect(getUsdByChain.called).to.equal(false)
+    expect(consumeBudget.called).to.equal(false)
   })
 
   it('answers a testnet account unsupported without a provider call or a charge', async () => {
@@ -65,35 +88,35 @@ describe('Module: valuation', () => {
     )
 
     expect(result).to.deep.equal([{ network: NetworksEnum.ethereumSepolia, address: SAFE_A, status: 'unsupported' }])
-    expect(getTotalUsd.called).to.equal(false)
+    expect(getUsdByChain.called).to.equal(false)
     expect(consumeBudget.called).to.equal(false)
   })
 
   it('serves a fresh cached value without a call or a charge', async () => {
-    read.resolves({ result: TVL, fresh: true })
+    read.resolves({ result: BALANCES, fresh: true })
 
     const [account] = await ValuationModule.resolve(
       [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
       CALLER,
     )
 
-    expect(account.tvl).to.deep.equal(TVL)
-    expect(getTotalUsd.called).to.equal(false)
+    expect(account.tvl).to.deep.equal({ usd: '1000.00', asOf: AS_OF })
+    expect(getUsdByChain.called).to.equal(false)
     expect(consumeBudget.called).to.equal(false)
   })
 
-  it('caches a fresh read under a key that names the provider', async () => {
+  it('caches the breakdown of a fresh read under a key that names the provider', async () => {
     await ValuationModule.resolve([{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }], CALLER)
 
     const [id, value, , ttl, stale] = write.firstCall.args
-    expect(id).to.equal(`valuation|v1|debank|${SAFE_A.toLowerCase()}`)
-    expect(value.usd).to.equal('1234.50')
+    expect(id).to.equal(`valuation|v2|debank|${SAFE_A.toLowerCase()}`)
+    expect(value.usdByChainId).to.deep.equal({ 1: 1234.5, 8453: 10 })
     expect([ttl, stale]).to.deep.equal([config.VALUATION.CACHE_TTL, config.VALUATION.STALE_WINDOW])
   })
 
   it('serves the stale value when the provider fails', async () => {
-    read.resolves({ result: TVL, fresh: false })
-    getTotalUsd.rejects(new ValuationProviderError('unavailable', 'down'))
+    read.resolves({ result: BALANCES, fresh: false })
+    getUsdByChain.rejects(new ValuationProviderError('unavailable', 'down'))
 
     const [account] = await ValuationModule.resolve(
       [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
@@ -101,12 +124,12 @@ describe('Module: valuation', () => {
     )
 
     expect(account.status).to.equal('available')
-    expect(account.tvl).to.deep.equal(TVL)
+    expect(account.tvl).to.deep.equal({ usd: '1000.00', asOf: AS_OF })
   })
 
   it('reports a failed account without failing the others', async () => {
-    getTotalUsd.withArgs(SAFE_A).rejects(new ValuationProviderError('rate-limited', 'slow down', 42))
-    getTotalUsd.withArgs(SAFE_B).resolves(5)
+    getUsdByChain.withArgs(SAFE_A).rejects(new ValuationProviderError('rate-limited', 'slow down', 42))
+    getUsdByChain.withArgs(SAFE_B).resolves({ 1: 5 })
 
     const result = await ValuationModule.resolve(
       [
@@ -130,7 +153,7 @@ describe('Module: valuation', () => {
 
     expect(account.error?.code).to.equal('budget-exhausted')
     expect(account.error?.retryAfter).to.be.greaterThan(0)
-    expect(getTotalUsd.called).to.equal(false)
+    expect(getUsdByChain.called).to.equal(false)
     expect(consumeBudget.firstCall.args[0]).to.match(new RegExp(`^valuation\\|budget\\|caller\\|${CALLER}\\|`))
     expect(consumeBudget.firstCall.args[1]).to.equal(config.VALUATION.BUDGET_PER_CALLER_PER_HOUR)
   })

@@ -53,8 +53,20 @@ function classify(error: unknown): ValuationProviderError {
 }
 
 /**
- * DeBank Cloud total balance. One address per request; `total_usd_value` is the value of every asset of the address
- * across all the chains DeBank covers, DeFi positions included.
+ * EVM chain ids of the app networks DeBank is known to cover. `chain_list` only holds chains where the address has
+ * value, so a covered chain that is missing means zero, while an uncovered chain would look the same: only a chain
+ * listed here is reported, and the others get no value instead of a false zero.
+ *
+ * Checked against the 25 chains of DeBank's documented `/v1/chain/list` response: Ethereum (1), BNB (56), Base (8453),
+ * Arbitrum (42161), Polygon (137), Avalanche (43114), Optimism (10) and zkSync Era (324) are in it. Chiliz, Katana,
+ * Citrea, Hemi, Monad and Robinhood are not (DeBank's `cro` is Cronos, not Chiliz). The documented list may be a
+ * sample, so recheck these six against the live `/v1/chain/list` once there is a key.
+ */
+const SUPPORTED_CHAIN_IDS: ReadonlySet<number> = new Set([1, 56, 8453, 42161, 137, 43114, 10, 324])
+
+/**
+ * DeBank Cloud total balance. One address per request (30 units); `chain_list` holds the value of the address on
+ * each chain with a balance, keyed by `community_id`, the EVM chain id, DeFi positions included.
  *
  * https://docs.cloud.debank.com/en/readme/api-pro-reference/user
  */
@@ -65,7 +77,11 @@ const DeBankProvider: IValuationProvider = {
     return !!config.VALUATION.DEBANK_ACCESS_KEY
   },
 
-  async getTotalUsd(address: HexAddress) {
+  supportsChain(chainId: number) {
+    return SUPPORTED_CHAIN_IDS.has(chainId)
+  },
+
+  async getUsdByChain(address: HexAddress) {
     if (!DeBankProvider.isConfigured()) {
       throw new ValuationProviderError('not-configured', 'No DeBank access key is configured')
     }
@@ -82,12 +98,22 @@ const DeBankProvider: IValuationProvider = {
       throw classify(error)
     }
 
-    const total = (body as { total_usd_value?: unknown } | null)?.total_usd_value
-    if (typeof total !== 'number' || !Number.isFinite(total)) {
+    const chains = (body as { chain_list?: unknown } | null)?.chain_list
+    if (!Array.isArray(chains)) {
       throw new ValuationProviderError('invalid-response', 'DeBank total balance did not match the expected contract')
     }
 
-    return total
+    const usdByChainId: Record<number, number> = {}
+    for (const chain of chains as Array<{ community_id?: unknown; usd_value?: unknown } | null>) {
+      const chainId = chain?.community_id
+      const usd = chain?.usd_value
+      if (typeof chainId !== 'number' || typeof usd !== 'number' || !Number.isFinite(usd)) {
+        throw new ValuationProviderError('invalid-response', 'DeBank chain entry did not match the expected contract')
+      }
+      usdByChainId[chainId] = usd
+    }
+
+    return usdByChainId
   },
 }
 

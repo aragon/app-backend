@@ -16,7 +16,7 @@ const axiosError = (status?: number, headers: Record<string, string> = {}) =>
     response: status == null ? undefined : { status, headers },
   })
 
-const totalBalance = (total: unknown) => ({ data: { total_usd_value: total, chain_list: [] } })
+const totalBalance = (chains: unknown) => ({ data: { total_usd_value: 0, chain_list: chains } })
 
 describe('Module: valuation/debank', () => {
   let sandbox: SinonSandbox
@@ -30,16 +30,34 @@ describe('Module: valuation/debank', () => {
 
   afterEach(() => sandbox.restore())
 
-  it('reads total_usd_value of the address, sending the key in the AccessKey header', async () => {
-    const get = sandbox.stub(axios, 'get').resolves(totalBalance(1234.5678))
+  it('reads the value per chain id, sending the key in the AccessKey header', async () => {
+    const get = sandbox.stub(axios, 'get').resolves(
+      totalBalance([
+        { id: 'eth', community_id: 1, usd_value: 1234.5678 },
+        { id: 'base', community_id: 8453, usd_value: 0.5 },
+      ]),
+    )
 
-    const result = await DeBankProvider.getTotalUsd(ADDRESS)
+    const result = await DeBankProvider.getUsdByChain(ADDRESS)
 
-    expect(result).to.equal(1234.5678)
+    expect(result).to.deep.equal({ 1: 1234.5678, 8453: 0.5 })
     const [url, options] = get.firstCall.args as [string, { params: unknown; headers: Record<string, string> }]
     expect(url).to.equal(`${config.VALUATION.DEBANK_BASE_URI}/v1/user/total_balance`)
     expect(options.params).to.deep.equal({ id: ADDRESS })
     expect(options.headers.AccessKey).to.equal('db_test')
+  })
+
+  it('reads an empty wallet as no value on any chain', async () => {
+    sandbox.stub(axios, 'get').resolves(totalBalance([]))
+
+    expect(await DeBankProvider.getUsdByChain(ADDRESS)).to.deep.equal({})
+  })
+
+  it('covers the networks it is known to cover and no others', () => {
+    expect(DeBankProvider.supportsChain(1)).to.equal(true)
+    expect(DeBankProvider.supportsChain(8453)).to.equal(true)
+    // Hemi: not confirmed against DeBank's chain list.
+    expect(DeBankProvider.supportsChain(43111)).to.equal(false)
   })
 
   it('refuses to call without a key', async () => {
@@ -48,7 +66,7 @@ describe('Module: valuation/debank', () => {
     const get = sandbox.stub(axios, 'get')
 
     expect(DeBankProvider.isConfigured()).to.equal(false)
-    const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+    const error = await DeBankProvider.getUsdByChain(ADDRESS).catch(e => e)
 
     expect(error).to.be.instanceOf(ValuationProviderError)
     expect(error.code).to.equal('not-configured')
@@ -63,7 +81,7 @@ describe('Module: valuation/debank', () => {
 
     const retryAfters: Array<number | undefined> = []
     for (let call = 0; call < 3; call++) {
-      const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+      const error = await DeBankProvider.getUsdByChain(ADDRESS).catch(e => e)
       expect(error.code).to.equal('rate-limited')
       retryAfters.push(error.retryAfter)
     }
@@ -74,7 +92,7 @@ describe('Module: valuation/debank', () => {
   it('maps a 403 (capacity limit) to budget-exhausted and logs it', async () => {
     sandbox.stub(axios, 'get').rejects(axiosError(403))
 
-    const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+    const error = await DeBankProvider.getUsdByChain(ADDRESS).catch(e => e)
 
     expect(error.code).to.equal('budget-exhausted')
     expect(error.retryAfter).to.equal(300)
@@ -84,7 +102,7 @@ describe('Module: valuation/debank', () => {
   it('maps a 401 (bad access key) to not-configured and logs it', async () => {
     sandbox.stub(axios, 'get').rejects(axiosError(401))
 
-    const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+    const error = await DeBankProvider.getUsdByChain(ADDRESS).catch(e => e)
 
     expect(error.code).to.equal('not-configured')
     expect(logError.calledOnce).to.equal(true)
@@ -97,20 +115,21 @@ describe('Module: valuation/debank', () => {
     get.onThirdCall().rejects(axiosError())
 
     for (let call = 0; call < 3; call++) {
-      const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+      const error = await DeBankProvider.getUsdByChain(ADDRESS).catch(e => e)
       expect(error.code).to.equal('unavailable')
       expect(error.retryAfter).to.equal(undefined)
     }
   })
 
-  it('rejects a response without a numeric total', async () => {
+  it('rejects a response without a chain list or with a malformed chain entry', async () => {
     const get = sandbox.stub(axios, 'get')
-    get.onFirstCall().resolves(totalBalance('12'))
-    get.onSecondCall().resolves({ data: {} })
-    get.onThirdCall().resolves(totalBalance(Number.NaN))
+    get.onFirstCall().resolves({ data: {} })
+    get.onSecondCall().resolves(totalBalance([{ community_id: 1, usd_value: '12' }]))
+    get.onThirdCall().resolves(totalBalance([{ community_id: 1, usd_value: Number.NaN }]))
+    get.onCall(3).resolves(totalBalance([{ usd_value: 5 }]))
 
-    for (let call = 0; call < 3; call++) {
-      const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+    for (let call = 0; call < 4; call++) {
+      const error = await DeBankProvider.getUsdByChain(ADDRESS).catch(e => e)
       expect(error.code).to.equal('invalid-response')
     }
   })

@@ -117,14 +117,14 @@ export interface IWorkspaceTodoTransaction {
   transaction: ISafeMultisigTransaction
 }
 
-/** Why an account has no value: the provider does not cover it, or it could not be read now. */
+/** Whether an account has a value: the provider may not cover its network, or the value could not be read now. */
 export type IWorkspaceValuationStatus = 'available' | 'unsupported' | 'unavailable'
 
 export interface IWorkspaceValuation extends IWorkspaceAccountRef {
   status: IWorkspaceValuationStatus
   /** Set when `status` is `available`. */
   tvl?: {
-    /** Total value of the wallet across every chain the provider covers, in USD with two decimals. */
+    /** Value the address holds on the network of the account, in USD with two decimals. */
     usd: string
     /** When the provider value was read, ISO 8601. It can be older than the request: values are cached. */
     asOf: string

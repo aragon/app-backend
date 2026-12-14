@@ -1,9 +1,9 @@
 /**
  * Wallet valuation ("TVL") of accounts the backend does not index yet, e.g. the Safes suggested to a wallet.
  *
- * The value is the total of the whole wallet address across every chain the provider covers, not of one network:
- * it answers "is this account really used", which is what the suggestions list needs, and it needs no map between
- * our networks and the chain ids of a provider. The same address on two networks therefore shows the same value.
+ * The value of an account is what its address holds on the account's own network, so the same address on two
+ * networks shows two values. A provider answers once per address with the value of every chain, keyed by EVM chain
+ * id, so all the networks of an address cost one call; the breakdown is what gets cached.
  *
  * Every cache miss costs one provider call, so a read goes: shared Mongo cache, then the per-caller and global
  * hourly budgets, then the paced provider call. A failure serves the stale value when one is left and is reported
@@ -15,6 +15,7 @@ import { Models } from '@dbModels'
 import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
 import InFlight from '@modules/inFlight'
+import ProviderModule from '@modules/provider'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import type { IWorkspaceAccountRef, IWorkspaceValuation } from '@src/types/workspace'
 import { type HexAddress, NetworksEnum } from '@types'
@@ -43,8 +44,12 @@ const ADDRESS_CONCURRENCY = 4
 const BUDGET_EXHAUSTED_RETRY_AFTER_SECONDS = 300
 const OVERFLOW_RETRY_AFTER_SECONDS = 10
 
-type ValuationTvl = NonNullable<IWorkspaceValuation['tvl']>
-type AddressResult = { tvl: ValuationTvl } | { error: NonNullable<IWorkspaceValuation['error']> }
+/** What is cached for an address: its value on every chain that holds some, by EVM chain id. */
+interface IAddressBalances {
+  usdByChainId: Record<number, number>
+  asOf: string
+}
+type AddressResult = { balances: IAddressBalances } | { error: NonNullable<IWorkspaceValuation['error']> }
 
 const ValuationModule = {
   /** Whether the network is a testnet, whose accounts get no value. */
@@ -53,17 +58,21 @@ const ValuationModule = {
   },
 
   /**
-   * One valuation per account, in the order of the normalised (checksummed, de-duplicated) accounts. Testnet
-   * accounts are `unsupported` without a provider call; the others are read once per address.
+   * One valuation per account, in the order of the normalised (checksummed, de-duplicated) accounts. A testnet
+   * account, or a network the provider does not cover, is `unsupported` without a provider call; the others are
+   * read once per address.
    */
   async resolve(accounts: IWorkspaceAccountRef[], caller: string): Promise<IWorkspaceValuation[]> {
     const scoped = WorkspaceAccountScope.normalize(accounts)
-    const addresses = [
-      ...new Set(scoped.filter(({ network }) => !ValuationModule.isTestnet(network)).map(({ address }) => address)),
-    ]
+    const provider = providers[config.VALUATION.PROVIDER]
+    // Without a known provider nothing tells which networks are covered, so every mainnet account is affected.
+    const isUnsupported = ({ network }: IWorkspaceAccountRef): boolean =>
+      ValuationModule.isTestnet(network) ||
+      (provider != null && !provider.supportsChain(ProviderModule.getChainId(network)))
+
+    const addresses = [...new Set(scoped.filter(account => !isUnsupported(account)).map(({ address }) => address))]
     const results = new Map<string, AddressResult>()
 
-    const provider = providers[config.VALUATION.PROVIDER]
     if (addresses.length > 0 && !provider?.isConfigured()) {
       if (!provider)
         logger.error('Valuation: unknown provider configured', llo({ provider: config.VALUATION.PROVIDER }))
@@ -75,17 +84,21 @@ const ValuationModule = {
     }
 
     return scoped.map(account => {
-      if (ValuationModule.isTestnet(account.network)) return { ...account, status: 'unsupported' }
+      if (isUnsupported(account)) return { ...account, status: 'unsupported' }
 
       const result = results.get(account.address)
-      if (result && 'tvl' in result) return { ...account, status: 'available', tvl: result.tvl }
+      if (result && 'balances' in result) {
+        // A supported chain that is not listed holds nothing.
+        const usd = result.balances.usdByChainId[ProviderModule.getChainId(account.network)] ?? 0
+        return { ...account, status: 'available', tvl: { usd: usd.toFixed(2), asOf: result.balances.asOf } }
+      }
       return { ...account, status: 'unavailable', error: result?.error ?? { code: 'unavailable' } }
     })
   },
 
   /** Joins identical reads in this process; the Mongo cache does the same across workers. */
   _resolveAddress(provider: IValuationProvider, address: HexAddress, caller: string): Promise<AddressResult> {
-    const id = `valuation|v1|${provider.name}|${address.toLowerCase()}`
+    const id = `valuation|v2|${provider.name}|${address.toLowerCase()}`
     return InFlight.run(id, () => ValuationModule._read(provider, address, caller, id, Date.now()))
   },
 
@@ -97,29 +110,34 @@ const ValuationModule = {
     now: number,
   ): Promise<AddressResult> {
     const cached = await (
-      Models.SafeCache.read(id, now) as Promise<{ result: ValuationTvl; fresh: boolean } | null>
+      Models.SafeCache.read(id, now) as Promise<{ result: IAddressBalances; fresh: boolean } | null>
     ).catch(error => {
       logger.warn('Valuation: cache read failed', llo({ error }))
       return null
     })
-    if (cached?.fresh) return { tvl: cached.result }
+    if (cached?.fresh) return { balances: cached.result }
 
     try {
-      const usd = await ValuationModule._fetch(provider, address, caller, now)
-      const tvl: ValuationTvl = { usd: usd.toFixed(2), asOf: new Date(now).toISOString() }
-      await Models.SafeCache.write(id, tvl, now, config.VALUATION.CACHE_TTL, config.VALUATION.STALE_WINDOW).catch(
+      const usdByChainId = await ValuationModule._fetch(provider, address, caller, now)
+      const balances: IAddressBalances = { usdByChainId, asOf: new Date(now).toISOString() }
+      await Models.SafeCache.write(id, balances, now, config.VALUATION.CACHE_TTL, config.VALUATION.STALE_WINDOW).catch(
         error => logger.warn('Valuation: cache write failed', llo({ error })),
       )
-      return { tvl }
+      return { balances }
     } catch (error) {
       // A slightly old value shows the account is used; an error would hide that.
-      if (cached) return { tvl: cached.result }
+      if (cached) return { balances: cached.result }
       return { error: ValuationModule._toError(error, address) }
     }
   },
 
   /** One paced provider call, charged to the caller's and the global hourly budget. */
-  async _fetch(provider: IValuationProvider, address: HexAddress, caller: string, now: number): Promise<number> {
+  async _fetch(
+    provider: IValuationProvider,
+    address: HexAddress,
+    caller: string,
+    now: number,
+  ): Promise<Record<number, number>> {
     const bucket = Models.SafeCache.hourBucket(now)
     const callerBudget = `valuation|budget|caller|${caller}|${bucket}`
     const globalBudget = `valuation|budget|global|${bucket}`
@@ -142,7 +160,7 @@ const ValuationModule = {
     }
 
     try {
-      return await BottleneckModule.getValuationLimiter().schedule(() => provider.getTotalUsd(address))
+      return await BottleneckModule.getValuationLimiter().schedule(() => provider.getUsdByChain(address))
     } catch (error) {
       // Rejected by the limiter: nothing reached the provider, so the units are handed back.
       if (error instanceof Bottleneck.BottleneckError) {
