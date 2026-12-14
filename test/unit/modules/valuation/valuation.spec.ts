@@ -4,7 +4,7 @@ import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
 import ValuationModule from '@modules/valuation'
 import { ValuationProviderError } from '@modules/valuation/provider'
-import ZerionProvider from '@modules/valuation/providers/zerion'
+import DeBankProvider from '@modules/valuation/providers/debank'
 import { NetworksEnum } from '@types'
 import Bottleneck from 'bottleneck'
 import { expect } from 'chai'
@@ -30,9 +30,9 @@ describe('Module: valuation', () => {
     sandbox = sinon.createSandbox()
     sandbox.stub(logger, 'warn')
     sandbox.stub(logger, 'error')
-    sandbox.stub(config.VALUATION, 'PROVIDER').value('zerion')
-    sandbox.stub(ZerionProvider, 'isConfigured').returns(true)
-    getTotalUsd = sandbox.stub(ZerionProvider, 'getTotalUsd').resolves(1234.5)
+    sandbox.stub(config.VALUATION, 'PROVIDER').value('debank')
+    sandbox.stub(DeBankProvider, 'isConfigured').returns(true)
+    getTotalUsd = sandbox.stub(DeBankProvider, 'getTotalUsd').resolves(1234.5)
     consumeBudget = sandbox.stub(Models.SafeCache, 'consumeBudget').resolves(true)
     refundBudget = sandbox.stub(Models.SafeCache, 'refundBudget').resolves()
     read = sandbox.stub(Models.SafeCache, 'read').resolves(null)
@@ -86,7 +86,7 @@ describe('Module: valuation', () => {
     await ValuationModule.resolve([{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }], CALLER)
 
     const [id, value, , ttl, stale] = write.firstCall.args
-    expect(id).to.equal(`valuation|v1|zerion|${SAFE_A.toLowerCase()}`)
+    expect(id).to.equal(`valuation|v1|debank|${SAFE_A.toLowerCase()}`)
     expect(value.usd).to.equal('1234.50')
     expect([ttl, stale]).to.deep.equal([config.VALUATION.CACHE_TTL, config.VALUATION.STALE_WINDOW])
   })
@@ -150,7 +150,7 @@ describe('Module: valuation', () => {
   })
 
   it('reports not-configured without touching the cache or the budget', async () => {
-    ;(ZerionProvider.isConfigured as sinon.SinonStub).returns(false)
+    ;(DeBankProvider.isConfigured as sinon.SinonStub).returns(false)
 
     const [account] = await ValuationModule.resolve(
       [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],

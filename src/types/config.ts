@@ -215,8 +215,8 @@ export interface IConfig {
   }
   VALUATION: {
     PROVIDER: string
-    ZERION_API_KEY: string | null
-    ZERION_BASE_URI: string
+    DEBANK_ACCESS_KEY: string | null
+    DEBANK_BASE_URI: string
     TIMEOUT: number
     MAX_CONCURRENT: number
     MIN_TIME: number

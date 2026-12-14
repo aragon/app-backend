@@ -21,13 +21,13 @@ import { type HexAddress, NetworksEnum } from '@types'
 import { mapLimit } from 'async'
 import Bottleneck from 'bottleneck'
 import { type IValuationProvider, ValuationProviderError } from './provider'
-import ZerionProvider from './providers/zerion'
+import DeBankProvider from './providers/debank'
 
 const llo = logger.logMeta.bind(null, { service: 'valuation' })
 
 /** Providers by the name `VALUATION.PROVIDER` takes. A new provider is one file and one line here. */
 const providers: Record<string, IValuationProvider> = {
-  [ZerionProvider.name]: ZerionProvider,
+  [DeBankProvider.name]: DeBankProvider,
 }
 
 /** Networks with no real value to show. They are not sent to the provider. */

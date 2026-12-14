@@ -603,19 +603,19 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
     /**
      * Wallet valuation ("TVL") for accounts that are not indexed yet, e.g. the Safes suggested to a wallet. The
      * provider hides behind `ValuationModule` and is picked by `PROVIDER`, so swapping it is a config change plus one
-     * provider file. Zerion is the first one; its free plan allows 3 requests per second.
+     * provider file. DeBank Cloud is the provider in use (up to 100 requests per second on the Pro plan).
      *
      * The endpoint is public and every cache miss costs one provider call: the cache protects the quota in the
      * steady state, the hourly budgets (global and per caller) cap a burst of new addresses.
      */
     VALUATION: {
-      PROVIDER: utils.configParser(sourceConfig, 'string', 'VALUATION_PROVIDER', 'zerion'),
-      ZERION_API_KEY: utils.configParser(sourceConfig, 'string', 'ZERION_API_KEY', null),
-      ZERION_BASE_URI: utils.configParser(sourceConfig, 'string', 'ZERION_BASE_URI', 'https://api.zerion.io/v1'),
+      PROVIDER: utils.configParser(sourceConfig, 'string', 'VALUATION_PROVIDER', 'debank'),
+      DEBANK_ACCESS_KEY: utils.configParser(sourceConfig, 'string', 'DEBANK_ACCESS_KEY', null),
+      DEBANK_BASE_URI: utils.configParser(sourceConfig, 'string', 'DEBANK_BASE_URI', 'https://pro-openapi.debank.com'),
       TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TIMEOUT', 10000),
-      MAX_CONCURRENT: utils.configParser(sourceConfig, 'number', 'VALUATION_MAX_CONCURRENT', 2),
-      // 350 ms keeps the limiter under the 3 requests per second of the Zerion free plan.
-      MIN_TIME: utils.configParser(sourceConfig, 'number', 'VALUATION_MIN_TIME', 350),
+      MAX_CONCURRENT: utils.configParser(sourceConfig, 'number', 'VALUATION_MAX_CONCURRENT', 5),
+      // 50 ms is at most 20 requests per second, far under the 100 of the DeBank Pro plan.
+      MIN_TIME: utils.configParser(sourceConfig, 'number', 'VALUATION_MIN_TIME', 50),
       HIGH_WATER: utils.configParser(sourceConfig, 'number', 'VALUATION_HIGH_WATER', 100),
       // A value only has to show that an account is in use, so it can be old.
       CACHE_TTL: utils.configParser(sourceConfig, 'number', 'VALUATION_CACHE_TTL', 1000 * 60 * 30),
