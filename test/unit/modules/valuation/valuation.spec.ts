@@ -60,7 +60,7 @@ describe('Module: valuation', () => {
     ])
   })
 
-  it('reports zero for a covered network where the address holds nothing', async () => {
+  it('reports zero for a network where the address holds nothing', async () => {
     const [account] = await ValuationModule.resolve(
       [{ network: NetworksEnum.arbitrumMainnet, address: SAFE_A as never }],
       CALLER,
@@ -68,19 +68,6 @@ describe('Module: valuation', () => {
 
     expect(account.status).to.equal('available')
     expect(account.tvl?.usd).to.equal('0.00')
-  })
-
-  it('answers a network the provider does not cover unsupported, without a call or a charge', async () => {
-    // Every mainnet is covered today, so a network added later is simulated: Hemi, chain id 43111.
-    sandbox.stub(DeBankProvider, 'supportsChain').callsFake(chainId => chainId !== 43111)
-    const result = await ValuationModule.resolve(
-      [{ network: NetworksEnum.hemiMainnet, address: SAFE_A as never }],
-      CALLER,
-    )
-
-    expect(result).to.deep.equal([{ network: NetworksEnum.hemiMainnet, address: SAFE_A, status: 'unsupported' }])
-    expect(getUsdByChain.called).to.equal(false)
-    expect(consumeBudget.called).to.equal(false)
   })
 
   it('answers a testnet account unsupported without a provider call or a charge', async () => {

@@ -117,7 +117,7 @@ export interface IWorkspaceTodoTransaction {
   transaction: ISafeMultisigTransaction
 }
 
-/** Whether an account has a value: the provider may not cover its network, or the value could not be read now. */
+/** Whether an account has a value: a testnet has none, and a value that could not be read now is `unavailable`. */
 export type IWorkspaceValuationStatus = 'available' | 'unsupported' | 'unavailable'
 
 export interface IWorkspaceValuation extends IWorkspaceAccountRef {

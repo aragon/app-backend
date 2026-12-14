@@ -33,13 +33,8 @@ export interface IValuationProvider {
   /** Whether the provider can be called, i.e. its key is set. */
   isConfigured(): boolean
   /**
-   * Whether the provider reports the chain with this EVM chain id. A chain it does not cover has no value, which is
-   * not the same as a value of zero.
-   */
-  supportsChain(chainId: number): boolean
-  /**
-   * Value in USD of the wallet per EVM chain id, DeFi positions included. Only chains that hold value need to be
-   * listed: a supported chain that is missing holds nothing.
+   * Value in USD of the wallet per EVM chain id, DeFi positions included. A provider has to cover every mainnet of
+   * the app, otherwise it is not used: a chain that is missing from the answer holds nothing.
    * Throws a `ValuationProviderError` when the value cannot be read.
    */
   getUsdByChain(address: HexAddress): Promise<Record<number, number>>

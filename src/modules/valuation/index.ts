@@ -18,7 +18,7 @@ import InFlight from '@modules/inFlight'
 import ProviderModule from '@modules/provider'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import type { IWorkspaceAccountRef, IWorkspaceValuation } from '@src/types/workspace'
-import { type HexAddress, NetworksEnum } from '@types'
+import { type HexAddress, type NetworksEnum, TestNetworks } from '@types'
 import { mapLimit } from 'async'
 import Bottleneck from 'bottleneck'
 import { type IValuationProvider, ValuationProviderError } from './provider'
@@ -30,15 +30,6 @@ const llo = logger.logMeta.bind(null, { service: 'valuation' })
 const providers: Record<string, IValuationProvider> = {
   [DeBankProvider.name]: DeBankProvider,
 }
-
-/** Networks with no real value to show. They are not sent to the provider. */
-const testnets: ReadonlySet<NetworksEnum> = new Set([
-  NetworksEnum.ethereumSepolia,
-  NetworksEnum.ethereumHoodi,
-  NetworksEnum.polygonAmoy,
-  NetworksEnum.baseSepolia,
-  NetworksEnum.bnbTestnet,
-])
 
 const ADDRESS_CONCURRENCY = 4
 const BUDGET_EXHAUSTED_RETRY_AFTER_SECONDS = 300
@@ -52,25 +43,25 @@ interface IAddressBalances {
 type AddressResult = { balances: IAddressBalances } | { error: NonNullable<IWorkspaceValuation['error']> }
 
 const ValuationModule = {
-  /** Whether the network is a testnet, whose accounts get no value. */
+  /**
+   * Whether the network is a testnet, whose accounts get no value. The network itself is validated at the router
+   * against `NetworksEnum`, and the provider has to cover every mainnet of it (see `DeBankProvider`).
+   */
   isTestnet(network: NetworksEnum): boolean {
-    return testnets.has(network)
+    return TestNetworks.includes(network)
   },
 
   /**
    * One valuation per account, in the order of the normalised (checksummed, de-duplicated) accounts. A testnet
-   * account, or a network the provider does not cover, is `unsupported` without a provider call; the others are
-   * read once per address.
+   * account is `unsupported` without a provider call; the others are read once per address.
    */
   async resolve(accounts: IWorkspaceAccountRef[], caller: string): Promise<IWorkspaceValuation[]> {
     const scoped = WorkspaceAccountScope.normalize(accounts)
     const provider = providers[config.VALUATION.PROVIDER]
-    // Without a known provider nothing tells which networks are covered, so every mainnet account is affected.
-    const isUnsupported = ({ network }: IWorkspaceAccountRef): boolean =>
-      ValuationModule.isTestnet(network) ||
-      (provider != null && !provider.supportsChain(ProviderModule.getChainId(network)))
 
-    const addresses = [...new Set(scoped.filter(account => !isUnsupported(account)).map(({ address }) => address))]
+    const addresses = [
+      ...new Set(scoped.filter(({ network }) => !ValuationModule.isTestnet(network)).map(({ address }) => address)),
+    ]
     const results = new Map<string, AddressResult>()
 
     if (addresses.length > 0 && !provider?.isConfigured()) {
@@ -84,7 +75,7 @@ const ValuationModule = {
     }
 
     return scoped.map(account => {
-      if (isUnsupported(account)) return { ...account, status: 'unsupported' }
+      if (ValuationModule.isTestnet(account.network)) return { ...account, status: 'unsupported' }
 
       const result = results.get(account.address)
       if (result && 'balances' in result) {

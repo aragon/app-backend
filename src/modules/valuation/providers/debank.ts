@@ -53,34 +53,12 @@ function classify(error: unknown): ValuationProviderError {
 }
 
 /**
- * EVM chain ids of the app networks DeBank is known to cover. Only a chain listed here is reported; any other gets no
- * value instead of a false zero, since a chain DeBank does not index is absent from `chain_list` like an empty one.
- *
- * Checked against the live `/v1/chain/list` (December 2026): every mainnet of the app is in it, by `community_id`,
- * and a real `total_balance` answer returns them under the same ids. A network added to the app later has to be
- * checked against that list before it is added here.
- */
-const SUPPORTED_CHAIN_IDS: ReadonlySet<number> = new Set([
-  1, // Ethereum
-  10, // Optimism
-  56, // BNB Chain
-  137, // Polygon
-  143, // Monad
-  324, // zkSync Era
-  4114, // Citrea
-  4663, // Robinhood
-  8453, // Base
-  42161, // Arbitrum
-  43111, // Hemi
-  43114, // Avalanche
-  88888, // Chiliz
-  747474, // Katana
-])
-
-/**
  * DeBank Cloud total balance. One address per request (30 units); `chain_list` holds the value of the address on
- * each chain, keyed by `community_id`, the EVM chain id, DeFi positions included. A real answer lists most chains,
- * zero values among them, so a chain that is missing is read as zero.
+ * each chain, keyed by `community_id`, the EVM chain id, DeFi positions included. A real answer lists every chain,
+ * zero values among them, and an empty list for an unused wallet, so a chain that is missing is read as zero.
+ *
+ * DeBank covers every mainnet of the app (checked against its live `/v1/chain/list`, December 2026). A network added
+ * to the app has to be checked against that list first: a chain DeBank does not index would show a false zero.
  *
  * https://docs.cloud.debank.com/en/readme/api-pro-reference/user
  */
@@ -89,10 +67,6 @@ const DeBankProvider: IValuationProvider = {
 
   isConfigured() {
     return !!config.VALUATION.DEBANK_ACCESS_KEY
-  },
-
-  supportsChain(chainId: number) {
-    return SUPPORTED_CHAIN_IDS.has(chainId)
   },
 
   async getUsdByChain(address: HexAddress) {

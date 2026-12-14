@@ -1,9 +1,8 @@
 import config from '@config'
 import logger from '@logger'
-import ProviderModule from '@modules/provider'
 import { ValuationProviderError } from '@modules/valuation/provider'
 import DeBankProvider from '@modules/valuation/providers/debank'
-import { type HexAddress, NetworksEnum, TestNetworks } from '@types'
+import type { HexAddress } from '@types'
 import axios from 'axios'
 import { expect } from 'chai'
 import * as sinon from 'sinon'
@@ -52,17 +51,6 @@ describe('Module: valuation/debank', () => {
     sandbox.stub(axios, 'get').resolves(totalBalance([]))
 
     expect(await DeBankProvider.getUsdByChain(ADDRESS)).to.deep.equal({})
-  })
-
-  it('covers every mainnet of the app and no testnet', () => {
-    const mainnets = Object.values(NetworksEnum)
-      .filter(network => !TestNetworks.includes(network))
-      .map(network => ProviderModule.getChainId(network))
-
-    expect(mainnets.filter(chainId => !DeBankProvider.supportsChain(chainId))).to.deep.equal([])
-    for (const network of TestNetworks) {
-      expect(DeBankProvider.supportsChain(ProviderModule.getChainId(network))).to.equal(false)
-    }
   })
 
   it('refuses to call without a key', async () => {

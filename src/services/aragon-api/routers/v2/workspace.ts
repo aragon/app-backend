@@ -100,8 +100,7 @@ const WorkspaceRouter = {
      * @apiDescription Max 50 accounts, DAOs and Safes alike, indexed or not. The value is what the account's address
      * holds on the account's own network (DeFi positions included), so the same address on two networks has two
      * values. One entry per account, with `status`: `available` (with `tvl: { usd, asOf }`, `asOf` can be up to a day
-     * old; `0.00` when the address holds nothing there), `unsupported` (a testnet, or a network the provider does not
-     * cover; no provider call is made) or `unavailable` (with `error.code` and, when known, `error.retryAfter` in seconds: ask again later).
+     * old; `0.00` when the address holds nothing there), `unsupported` (a testnet; no provider call is made) or `unavailable` (with `error.code` and, when known, `error.retryAfter` in seconds: ask again later).
      * A failed account never fails the request. Match entries by network and address: the list is de-duplicated
      * and the addresses are checksummed.
      */
