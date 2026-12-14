@@ -124,6 +124,10 @@ const ValuationModule = {
     const callerBudget = `valuation|budget|caller|${caller}|${bucket}`
     const globalBudget = `valuation|budget|global|${bucket}`
 
+    // A budget store error (Mongo down) is not caught here on purpose: it fails closed. `_read` then serves the stale
+    // value or reports `unavailable`. Unlike the Safe reads, which fail open, a valuation is optional and every call
+    // costs money, so an outage must not turn into unmetered provider calls.
+    //
     // The caller is charged before the global bucket is checked, so a refused request can still cost the caller one
     // unit when the global bucket is full. Accepted for now: the caller bucket is the abuse limit, not a quota.
     const allowed =

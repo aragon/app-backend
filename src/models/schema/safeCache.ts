@@ -1,7 +1,11 @@
 /**
- * Shared Mongo state for Safe body reads.
+ * Shared Mongo state for Safe body reads, and for wallet valuations (`ValuationModule`).
  *
- * The collection stores cache payloads and the global hourly upstream-call counter. Mongo is required
+ * The model is a generic keyed cache plus hourly budget counters; only the key builders are Safe-specific.
+ * Key namespaces keep consumers apart: `safe|...` for Safe reads and budgets, `valuation|...` for valuation
+ * cache entries and budgets. Pick a new prefix for any other consumer, and never reuse these two.
+ *
+ * The collection stores cache payloads and the hourly upstream-call counters. Mongo is required
  * here because `aragon-api` can run in multiple workers/containers and all of them must observe the
  * same Safe queue cache and quota.
  *
