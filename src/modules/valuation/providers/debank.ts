@@ -53,20 +53,34 @@ function classify(error: unknown): ValuationProviderError {
 }
 
 /**
- * EVM chain ids of the app networks DeBank is known to cover. `chain_list` only holds chains where the address has
- * value, so a covered chain that is missing means zero, while an uncovered chain would look the same: only a chain
- * listed here is reported, and the others get no value instead of a false zero.
+ * EVM chain ids of the app networks DeBank is known to cover. Only a chain listed here is reported; any other gets no
+ * value instead of a false zero, since a chain DeBank does not index is absent from `chain_list` like an empty one.
  *
- * Checked against the 25 chains of DeBank's documented `/v1/chain/list` response: Ethereum (1), BNB (56), Base (8453),
- * Arbitrum (42161), Polygon (137), Avalanche (43114), Optimism (10) and zkSync Era (324) are in it. Chiliz, Katana,
- * Citrea, Hemi, Monad and Robinhood are not (DeBank's `cro` is Cronos, not Chiliz). The documented list may be a
- * sample, so recheck these six against the live `/v1/chain/list` once there is a key.
+ * Checked against the live `/v1/chain/list` (December 2026): every mainnet of the app is in it, by `community_id`,
+ * and a real `total_balance` answer returns them under the same ids. A network added to the app later has to be
+ * checked against that list before it is added here.
  */
-const SUPPORTED_CHAIN_IDS: ReadonlySet<number> = new Set([1, 56, 8453, 42161, 137, 43114, 10, 324])
+const SUPPORTED_CHAIN_IDS: ReadonlySet<number> = new Set([
+  1, // Ethereum
+  10, // Optimism
+  56, // BNB Chain
+  137, // Polygon
+  143, // Monad
+  324, // zkSync Era
+  4114, // Citrea
+  4663, // Robinhood
+  8453, // Base
+  42161, // Arbitrum
+  43111, // Hemi
+  43114, // Avalanche
+  88888, // Chiliz
+  747474, // Katana
+])
 
 /**
  * DeBank Cloud total balance. One address per request (30 units); `chain_list` holds the value of the address on
- * each chain with a balance, keyed by `community_id`, the EVM chain id, DeFi positions included.
+ * each chain, keyed by `community_id`, the EVM chain id, DeFi positions included. A real answer lists most chains,
+ * zero values among them, so a chain that is missing is read as zero.
  *
  * https://docs.cloud.debank.com/en/readme/api-pro-reference/user
  */

@@ -1,8 +1,9 @@
 import config from '@config'
 import logger from '@logger'
+import ProviderModule from '@modules/provider'
 import { ValuationProviderError } from '@modules/valuation/provider'
 import DeBankProvider from '@modules/valuation/providers/debank'
-import type { HexAddress } from '@types'
+import { type HexAddress, NetworksEnum, TestNetworks } from '@types'
 import axios from 'axios'
 import { expect } from 'chai'
 import * as sinon from 'sinon'
@@ -53,11 +54,15 @@ describe('Module: valuation/debank', () => {
     expect(await DeBankProvider.getUsdByChain(ADDRESS)).to.deep.equal({})
   })
 
-  it('covers the networks it is known to cover and no others', () => {
-    expect(DeBankProvider.supportsChain(1)).to.equal(true)
-    expect(DeBankProvider.supportsChain(8453)).to.equal(true)
-    // Hemi: not confirmed against DeBank's chain list.
-    expect(DeBankProvider.supportsChain(43111)).to.equal(false)
+  it('covers every mainnet of the app and no testnet', () => {
+    const mainnets = Object.values(NetworksEnum)
+      .filter(network => !TestNetworks.includes(network))
+      .map(network => ProviderModule.getChainId(network))
+
+    expect(mainnets.filter(chainId => !DeBankProvider.supportsChain(chainId))).to.deep.equal([])
+    for (const network of TestNetworks) {
+      expect(DeBankProvider.supportsChain(ProviderModule.getChainId(network))).to.equal(false)
+    }
   })
 
   it('refuses to call without a key', async () => {

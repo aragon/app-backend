@@ -71,6 +71,8 @@ describe('Module: valuation', () => {
   })
 
   it('answers a network the provider does not cover unsupported, without a call or a charge', async () => {
+    // Every mainnet is covered today, so a network added later is simulated: Hemi, chain id 43111.
+    sandbox.stub(DeBankProvider, 'supportsChain').callsFake(chainId => chainId !== 43111)
     const result = await ValuationModule.resolve(
       [{ network: NetworksEnum.hemiMainnet, address: SAFE_A as never }],
       CALLER,
