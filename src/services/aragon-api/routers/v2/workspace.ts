@@ -35,7 +35,14 @@ const WorkspaceRouter = {
     const caller = ClientIpHelper.callerKey(ctx.request.headers)
     if (caller === UNKNOWN_CALLER) {
       // Every such request shares one caller limit: check what strips the client IP on the way, as for `/track`.
-      logger.warn('Workspace valuations request without a readable client IP', llo({}))
+      logger.warn(
+        'Workspace valuations request without a readable client IP',
+        llo({
+          vercelForwardedFor: ctx.request.headers['x-vercel-forwarded-for'] != null,
+          forwardedFor: ctx.request.headers['x-forwarded-for'] != null,
+          userAgent: ctx.request.get('user-agent') || null,
+        }),
+      )
     }
     ctx.body = await WorkspaceController.getValuations(request, caller)
   },
