@@ -1,3 +1,9 @@
+## [0.47.2](https://github.com/aragon/app-backend/compare/v0.47.1...v0.47.2) (2026-12-14)
+
+### Bug Fixes
+
+* check proposal creation against the proposer threshold ([#1736](https://github.com/aragon/app-backend/issues/1736)) ([2446b3a](https://github.com/aragon/app-backend/commit/2446b3adaf3817cad6bcbfb2a6412c63b3ab9a48))
+* resolve Safe proxy properly ([#1737](https://github.com/aragon/app-backend/issues/1737)) ([413ba20](https://github.com/aragon/app-backend/commit/413ba20e523025f641089705fe383a3aec89ea05))
 ## [0.47.1](https://github.com/aragon/app-backend/compare/v0.47.0...v0.47.1) (2026-12-09)
 
 ### Bug Fixes
