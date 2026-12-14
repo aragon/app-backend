@@ -617,9 +617,10 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       // 50 ms is at most 20 requests per second, far under the 100 of the DeBank Pro plan.
       MIN_TIME: utils.configParser(sourceConfig, 'number', 'VALUATION_MIN_TIME', 50),
       HIGH_WATER: utils.configParser(sourceConfig, 'number', 'VALUATION_HIGH_WATER', 100),
-      // A value only has to show that an account is in use, so it can be old.
-      CACHE_TTL: utils.configParser(sourceConfig, 'number', 'VALUATION_CACHE_TTL', 1000 * 60 * 30),
-      STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'VALUATION_STALE_WINDOW', 1000 * 60 * 60 * 6),
+      // A value only has to show that an account is in use, so it can be a day old. A DeBank `total_balance` call costs
+      // 30 units, so one address costs at most 30 units a day. The prepaid units are the hard ceiling on spend.
+      CACHE_TTL: utils.configParser(sourceConfig, 'number', 'VALUATION_CACHE_TTL', 1000 * 60 * 60 * 24),
+      STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'VALUATION_STALE_WINDOW', 1000 * 60 * 60 * 24 * 7),
       BUDGET_GLOBAL_PER_HOUR: utils.configParser(sourceConfig, 'number', 'VALUATION_BUDGET_GLOBAL_PER_HOUR', 500),
       BUDGET_PER_CALLER_PER_HOUR: utils.configParser(
         sourceConfig,
