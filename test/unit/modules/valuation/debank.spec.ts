@@ -1,4 +1,5 @@
 import config from '@config'
+import logger from '@logger'
 import { ValuationProviderError } from '@modules/valuation/provider'
 import DeBankProvider from '@modules/valuation/providers/debank'
 import type { HexAddress } from '@types'
@@ -19,9 +20,11 @@ const totalBalance = (total: unknown) => ({ data: { total_usd_value: total, chai
 
 describe('Module: valuation/debank', () => {
   let sandbox: SinonSandbox
+  let logError: sinon.SinonStub
 
   beforeEach(() => {
     sandbox = sinon.createSandbox()
+    logError = sandbox.stub(logger, 'error')
     sandbox.stub(config.VALUATION, 'DEBANK_ACCESS_KEY').value('db_test')
   })
 
@@ -68,10 +71,29 @@ describe('Module: valuation/debank', () => {
     expect(retryAfters).to.deep.equal([12, 3600, 60])
   })
 
-  it('maps other statuses and a missing answer to unavailable', async () => {
+  it('maps a 403 (capacity limit) to budget-exhausted and logs it', async () => {
+    sandbox.stub(axios, 'get').rejects(axiosError(403))
+
+    const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+
+    expect(error.code).to.equal('budget-exhausted')
+    expect(error.retryAfter).to.equal(300)
+    expect(logError.calledOnce).to.equal(true)
+  })
+
+  it('maps a 401 (bad access key) to not-configured and logs it', async () => {
+    sandbox.stub(axios, 'get').rejects(axiosError(401))
+
+    const error = await DeBankProvider.getTotalUsd(ADDRESS).catch(e => e)
+
+    expect(error.code).to.equal('not-configured')
+    expect(logError.calledOnce).to.equal(true)
+  })
+
+  it('maps 400, 500 and a missing answer to unavailable', async () => {
     const get = sandbox.stub(axios, 'get')
-    get.onFirstCall().rejects(axiosError(500))
-    get.onSecondCall().rejects(axiosError(403))
+    get.onFirstCall().rejects(axiosError(400))
+    get.onSecondCall().rejects(axiosError(500))
     get.onThirdCall().rejects(axiosError())
 
     for (let call = 0; call < 3; call++) {
