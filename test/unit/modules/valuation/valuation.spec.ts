@@ -147,6 +147,21 @@ describe('Module: valuation', () => {
     expect(consumeBudget.firstCall.args[1]).to.equal(config.VALUATION.BUDGET_PER_CALLER_PER_HOUR)
   })
 
+  it('does not hand a spent caller budget to another caller reading the same address at the same time', async () => {
+    const SPENT = '198.51.100.1'
+    consumeBudget.callsFake(async (key: string) => !key.includes(`|caller|${SPENT}|`))
+    const accounts = [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }]
+
+    const [[spent], [healthy]] = await Promise.all([
+      ValuationModule.resolve(accounts, SPENT),
+      ValuationModule.resolve(accounts, CALLER),
+    ])
+
+    expect(spent.error?.code).to.equal('budget-exhausted')
+    expect(healthy.status).to.equal('available')
+    expect(getUsdByChain.calledOnce).to.equal(true)
+  })
+
   it('hands the budget back when the limiter rejects the call', async () => {
     ;(BottleneckModule.getValuationLimiter as sinon.SinonStub).returns({
       schedule: () => Promise.reject(new Bottleneck.BottleneckError('This job has been dropped')),

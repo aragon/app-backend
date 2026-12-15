@@ -105,10 +105,14 @@ const ValuationModule = {
     })
   },
 
-  /** Joins identical reads in this process; the Mongo cache does the same across workers. */
+  /**
+   * Joins identical reads of one caller in this process; the Mongo cache is shared across callers and workers. The
+   * caller is part of the in-flight key because the read is charged to its budget: a caller whose budget is spent
+   * must not hand its refusal to another caller that joined the same read.
+   */
   _resolveAddress(provider: IValuationProvider, address: HexAddress, caller: string): Promise<AddressResult> {
     const id = `valuation|v2|${provider.name}|${address.toLowerCase()}`
-    return InFlight.run(id, () => ValuationModule._read(provider, address, caller, id, Date.now()))
+    return InFlight.run(`${id}|${caller}`, () => ValuationModule._read(provider, address, caller, id, Date.now()))
   },
 
   async _read(
