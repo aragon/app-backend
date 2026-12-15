@@ -12,6 +12,7 @@
 
 import config from '@config'
 import { Models } from '@dbModels'
+import mapLimitWithDeadline from '@helpers/mapLimitWithDeadline'
 import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
 import InFlight from '@modules/inFlight'
@@ -19,7 +20,6 @@ import ProviderModule from '@modules/provider'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import type { IWorkspaceAccountRef, IWorkspaceValuation } from '@src/types/workspace'
 import { type HexAddress, type NetworksEnum, TestNetworks } from '@types'
-import { mapLimit } from 'async'
 import Bottleneck from 'bottleneck'
 import { type IValuationProvider, ValuationProviderError } from './provider'
 import DeBankProvider from './providers/debank'
@@ -31,7 +31,9 @@ const providers: Record<string, IValuationProvider> = {
   [DeBankProvider.name]: DeBankProvider,
 }
 
-const ADDRESS_CONCURRENCY = 4
+/** Below the limiter's slots, so one request cannot take all of them. */
+const ADDRESS_CONCURRENCY = 6
+const DEADLINE_RETRY_AFTER_SECONDS = 10
 const BUDGET_EXHAUSTED_RETRY_AFTER_SECONDS = 300
 const OVERFLOW_RETRY_AFTER_SECONDS = 10
 
@@ -69,9 +71,25 @@ const ValuationModule = {
         logger.error('Valuation: unknown provider configured', llo({ provider: config.VALUATION.PROVIDER }))
       for (const address of addresses) results.set(address, { error: { code: 'not-configured' } })
     } else if (addresses.length > 0) {
-      await mapLimit(addresses, ADDRESS_CONCURRENCY, async (address: string) => {
-        results.set(address, await ValuationModule._resolveAddress(provider, address as HexAddress, caller))
+      // Past the deadline no new address is started and the ones still running are reported `unavailable`. Reads
+      // already in flight finish in the background and fill the cache, so a retry finds them.
+      const { results: read, expired } = await mapLimitWithDeadline(
+        addresses,
+        ADDRESS_CONCURRENCY,
+        config.VALUATION.TOTAL_TIMEOUT,
+        (address: string) => ValuationModule._resolveAddress(provider, address as HexAddress, caller),
+      )
+      let pending = 0
+      addresses.forEach((address, index) => {
+        const done = read[index]
+        if (done) {
+          results.set(address, done.value)
+        } else {
+          pending += 1
+          results.set(address, { error: { code: 'unavailable', retryAfter: DEADLINE_RETRY_AFTER_SECONDS } })
+        }
       })
+      if (expired) logger.warn('Valuation: total timeout reached', llo({ pending }))
     }
 
     return scoped.map(account => {

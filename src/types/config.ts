@@ -218,6 +218,7 @@ export interface IConfig {
     DEBANK_ACCESS_KEY: string | null
     DEBANK_BASE_URI: string
     TIMEOUT: number
+    TOTAL_TIMEOUT: number
     MAX_CONCURRENT: number
     MIN_TIME: number
     HIGH_WATER: number

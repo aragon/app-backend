@@ -186,4 +186,22 @@ describe('Module: valuation', () => {
 
     expect(account.error?.code).to.equal('not-configured')
   })
+
+  it('answers at the deadline with the finished addresses and reports the rest unavailable', async () => {
+    sandbox.stub(config.VALUATION, 'TOTAL_TIMEOUT').value(20)
+    getUsdByChain.callsFake((address: string) =>
+      address === SAFE_B ? new Promise(() => undefined) : Promise.resolve({ 1: 5 }),
+    )
+
+    const result = await ValuationModule.resolve(
+      [
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never },
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_B as never },
+      ],
+      CALLER,
+    )
+
+    expect(result.map(({ status }) => status)).to.deep.equal(['available', 'unavailable'])
+    expect(result[1].error).to.deep.equal({ code: 'unavailable', retryAfter: 10 })
+  })
 })

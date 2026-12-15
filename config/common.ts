@@ -613,7 +613,9 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       DEBANK_ACCESS_KEY: utils.configParser(sourceConfig, 'string', 'DEBANK_ACCESS_KEY', null),
       DEBANK_BASE_URI: utils.configParser(sourceConfig, 'string', 'DEBANK_BASE_URI', 'https://pro-openapi.debank.com'),
       TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TIMEOUT', 10000),
-      MAX_CONCURRENT: utils.configParser(sourceConfig, 'number', 'VALUATION_MAX_CONCURRENT', 5),
+      // Overall deadline of one request, kept under the API socket timeout (30 s) so a slow provider yields a partial answer.
+      TOTAL_TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TOTAL_TIMEOUT', 20000),
+      MAX_CONCURRENT: utils.configParser(sourceConfig, 'number', 'VALUATION_MAX_CONCURRENT', 10),
       // 50 ms is at most 20 requests per second, far under the 100 of the DeBank Pro plan.
       MIN_TIME: utils.configParser(sourceConfig, 'number', 'VALUATION_MIN_TIME', 50),
       HIGH_WATER: utils.configParser(sourceConfig, 'number', 'VALUATION_HIGH_WATER', 100),
