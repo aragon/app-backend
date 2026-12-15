@@ -42,7 +42,7 @@ describe('Workspace valuations route', () => {
     expect(response.body).to.deep.equal({ data: [{ network: NETWORK, address: SAFE, status: 'available', tvl: TVL }] })
   })
 
-  it('reads the accounts as sent, for the module to checksum and de-duplicate', async () => {
+  it('checksums the addresses at validation, before the module reads the accounts', async () => {
     const accounts = [
       { network: NETWORK, address: SAFE.toLowerCase() },
       { network: NetworksEnum.baseMainnet, address: SAFE },
@@ -50,7 +50,10 @@ describe('Workspace valuations route', () => {
 
     await request().post('/v2/workspaces/query/valuations').send({ accounts })
 
-    expect(resolve.firstCall.args[0]).to.deep.equal(accounts)
+    expect(resolve.firstCall.args[0]).to.deep.equal([
+      { network: NETWORK, address: SAFE },
+      { network: NetworksEnum.baseMainnet, address: SAFE },
+    ])
   })
 
   it('charges the reads to the client IP the app forwards', async () => {
