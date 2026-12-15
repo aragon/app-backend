@@ -610,7 +610,7 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
      */
     VALUATION: {
       PROVIDER: utils.configParser(sourceConfig, 'string', 'VALUATION_PROVIDER', 'debank'),
-      DEBANK_ACCESS_KEY: utils.configParser(sourceConfig, 'string', 'DEBANK_ACCESS_KEY', null),
+      DEBANK_API_KEY: utils.configParser(sourceConfig, 'string', 'DEBANK_API_KEY', null),
       DEBANK_BASE_URI: utils.configParser(sourceConfig, 'string', 'DEBANK_BASE_URI', 'https://pro-openapi.debank.com'),
       TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TIMEOUT', 10000),
       // Overall deadline of one request, kept under the API socket timeout (30 s) so a slow provider yields a partial answer.

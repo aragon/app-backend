@@ -25,7 +25,7 @@ describe('Module: valuation/debank', () => {
   beforeEach(() => {
     sandbox = sinon.createSandbox()
     logError = sandbox.stub(logger, 'error')
-    sandbox.stub(config.VALUATION, 'DEBANK_ACCESS_KEY').value('db_test')
+    sandbox.stub(config.VALUATION, 'DEBANK_API_KEY').value('db_test')
   })
 
   afterEach(() => sandbox.restore())
@@ -55,7 +55,7 @@ describe('Module: valuation/debank', () => {
 
   it('refuses to call without a key', async () => {
     sandbox.restore()
-    sandbox.stub(config.VALUATION, 'DEBANK_ACCESS_KEY').value(null)
+    sandbox.stub(config.VALUATION, 'DEBANK_API_KEY').value(null)
     const get = sandbox.stub(axios, 'get')
 
     expect(DeBankProvider.isConfigured()).to.equal(false)

@@ -66,7 +66,7 @@ const DeBankProvider: IValuationProvider = {
   name: 'debank',
 
   isConfigured() {
-    return !!config.VALUATION.DEBANK_ACCESS_KEY
+    return !!config.VALUATION.DEBANK_API_KEY
   },
 
   async getUsdByChain(address: HexAddress) {
@@ -78,7 +78,7 @@ const DeBankProvider: IValuationProvider = {
     try {
       const response = await axios.get(`${config.VALUATION.DEBANK_BASE_URI}/v1/user/total_balance`, {
         params: { id: address },
-        headers: { AccessKey: config.VALUATION.DEBANK_ACCESS_KEY, Accept: 'application/json' },
+        headers: { AccessKey: config.VALUATION.DEBANK_API_KEY, Accept: 'application/json' },
         timeout: config.VALUATION.TIMEOUT,
       })
       body = response.data

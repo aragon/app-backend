@@ -215,7 +215,7 @@ export interface IConfig {
   }
   VALUATION: {
     PROVIDER: string
-    DEBANK_ACCESS_KEY: string | null
+    DEBANK_API_KEY: string | null
     DEBANK_BASE_URI: string
     TIMEOUT: number
     TOTAL_TIMEOUT: number
