@@ -162,21 +162,24 @@ export const MemberInfo = {
       ),
     ])
 
-    if (votingPower === '0' && requiredVotingPower === '0') return false
     if (votingPower === null || requiredVotingPower === null) return false
 
     return BigInt(votingPower) >= BigInt(requiredVotingPower)
   },
 
+  // Mirrors the plugin's proposal-creation condition: a zero threshold lets anyone propose,
+  // otherwise the voting power or the token balance has to reach it.
   _checkForTokenVoting: async (plugin: Plugin, setting: PluginSetting, memberAddress: HexAddress) => {
     if (!setting || !plugin.tokenAddress) return false
+
+    const minProposerVotingPower = BigInt(setting.minProposerVotingPower ?? 0)
+    if (minProposerVotingPower === 0n) return true
 
     const [votingPower, balance] = await Promise.all([
       GovernanceErc20Helper.getVotes(memberAddress, plugin.tokenAddress, plugin.network),
       Web3Helper.getERC20Balance(memberAddress, plugin.tokenAddress, plugin.network),
     ])
-    const userBalance = Math.max(Number(votingPower), Number(balance))
-    return userBalance > 0 && userBalance >= Number(setting.minParticipation)
+    return votingPower >= minProposerVotingPower || balance >= minProposerVotingPower
   },
 
   _checkForMultiSig: async (plugin: Plugin, setting: PluginSetting, memberAddress: HexAddress) => {
