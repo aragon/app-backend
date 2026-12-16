@@ -21,6 +21,7 @@ import { ICollectionNames, ISafeCacheKind, ISafeReadKind, type NetworksEnum } fr
 import { Model, Schema } from 'mongoose'
 
 const customName = ICollectionNames.SafeCache
+const HOUR_MS = 60 * 60 * 1000
 
 @modelOptions({
   schemaOptions: {
@@ -61,6 +62,11 @@ export default class SafeCache extends Model {
   /** The hour a budget bucket covers, e.g. `2026-08-26T14`. */
   static hourBucket(now: number): string {
     return new Date(now).toISOString().slice(0, 13)
+  }
+
+  /** Seconds until the next UTC hour, when every bucket `hourBucket` names starts over: the `retryAfter` of a spent budget. */
+  static secondsToNextHour(now: number): number {
+    return Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000)
   }
 
   static cacheKey(network: NetworksEnum, address: string, kind: ISafeReadKind, page = ''): string {

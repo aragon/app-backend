@@ -134,6 +134,7 @@ describe('Module: valuation', () => {
 
   it('refuses a read once the caller or the global hourly budget is spent, with no provider call', async () => {
     consumeBudget.onFirstCall().resolves(false)
+    sandbox.useFakeTimers({ now: Date.parse('2026-08-26T14:01:00Z'), toFake: ['Date'] })
 
     const [account] = await ValuationModule.resolve(
       [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
@@ -141,7 +142,8 @@ describe('Module: valuation', () => {
     )
 
     expect(account.error?.code).to.equal('budget-exhausted')
-    expect(account.error?.retryAfter).to.be.greaterThan(0)
+    // The buckets start over at the next UTC hour, 59 minutes away.
+    expect(account.error?.retryAfter).to.equal(59 * 60)
     expect(getUsdByChain.called).to.equal(false)
     expect(consumeBudget.firstCall.args[0]).to.match(new RegExp(`^valuation\\|budget\\|caller\\|${CALLER}\\|`))
     expect(consumeBudget.firstCall.args[1]).to.equal(config.VALUATION.BUDGET_PER_CALLER_PER_HOUR)

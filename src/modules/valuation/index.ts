@@ -34,7 +34,6 @@ const providers: Record<string, IValuationProvider> = {
 /** Below the limiter's slots, so one request cannot take all of them. */
 const ADDRESS_CONCURRENCY = 6
 const DEADLINE_RETRY_AFTER_SECONDS = 10
-const BUDGET_EXHAUSTED_RETRY_AFTER_SECONDS = 300
 const OVERFLOW_RETRY_AFTER_SECONDS = 10
 
 /** What is cached for an address: its value on every chain that holds some, by EVM chain id. */
@@ -168,7 +167,7 @@ const ValuationModule = {
       throw new ValuationProviderError(
         'budget-exhausted',
         'Valuation budget for this hour is used up',
-        BUDGET_EXHAUSTED_RETRY_AFTER_SECONDS,
+        Models.SafeCache.secondsToNextHour(now),
       )
     }
 

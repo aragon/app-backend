@@ -19,12 +19,14 @@ describe('Helper: mapLimitWithDeadline', () => {
     const started: number[] = []
     const { results, expired } = await mapLimitWithDeadline([1, 2, 3], 1, 20, async n => {
       started.push(n)
-      return n === 1 ? n : new Promise<number>(() => undefined)
+      return n === 2 ? new Promise<number>(resolve => setTimeout(() => resolve(n), 40)) : n
     })
-    await new Promise(resolve => setTimeout(resolve, 10))
 
     expect(expired).to.equal(true)
     expect(results).to.deep.equal([{ value: 1 }, null, null])
+
+    // Item 2 frees the only slot after the deadline: item 3 must still not start.
+    await new Promise(resolve => setTimeout(resolve, 40))
     expect(started).to.deep.equal([1, 2])
   })
 
