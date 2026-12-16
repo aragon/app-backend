@@ -26,10 +26,8 @@ import DeBankProvider from './providers/debank'
 
 const llo = logger.logMeta.bind(null, { service: 'valuation' })
 
-/** Providers by the name `VALUATION.PROVIDER` takes. A new provider is one file and one line here. */
-const providers: Record<string, IValuationProvider> = {
-  [DeBankProvider.name]: DeBankProvider,
-}
+/** The one provider for now. A swap is a new `IValuationProvider` here; its name keys the cache apart. */
+const provider: IValuationProvider = DeBankProvider
 
 /** Below the limiter's slots, so one request cannot take all of them. */
 const ADDRESS_CONCURRENCY = 6
@@ -58,16 +56,13 @@ const ValuationModule = {
    */
   async resolve(accounts: IWorkspaceAccountRef[], caller: string): Promise<IWorkspaceValuation[]> {
     const scoped = WorkspaceAccountScope.normalize(accounts)
-    const provider = providers[config.VALUATION.PROVIDER]
 
     const addresses = [
       ...new Set(scoped.filter(({ network }) => !ValuationModule.isTestnet(network)).map(({ address }) => address)),
     ]
     const results = new Map<string, AddressResult>()
 
-    if (addresses.length > 0 && !provider?.isConfigured()) {
-      if (!provider)
-        logger.error('Valuation: unknown provider configured', llo({ provider: config.VALUATION.PROVIDER }))
+    if (addresses.length > 0 && !provider.isConfigured()) {
       for (const address of addresses) results.set(address, { error: { code: 'not-configured' } })
     } else if (addresses.length > 0) {
       // Past the deadline no new address is started and the ones still running are reported `unavailable`. Reads

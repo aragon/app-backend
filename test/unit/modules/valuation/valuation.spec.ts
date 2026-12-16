@@ -32,7 +32,6 @@ describe('Module: valuation', () => {
     sandbox = sinon.createSandbox()
     sandbox.stub(logger, 'warn')
     sandbox.stub(logger, 'error')
-    sandbox.stub(config.VALUATION, 'PROVIDER').value('debank')
     sandbox.stub(DeBankProvider, 'isConfigured').returns(true)
     getUsdByChain = sandbox.stub(DeBankProvider, 'getUsdByChain').resolves({ 1: 1234.5, 8453: 10 })
     consumeBudget = sandbox.stub(Models.SafeCache, 'consumeBudget').resolves(true)
@@ -189,19 +188,6 @@ describe('Module: valuation', () => {
     expect(account.error?.code).to.equal('not-configured')
     expect(read.called).to.equal(false)
     expect(consumeBudget.called).to.equal(false)
-  })
-
-  it('reports an unknown configured provider as not configured', async () => {
-    sandbox.restore()
-    sandbox.stub(logger, 'error')
-    sandbox.stub(config.VALUATION, 'PROVIDER').value('nope')
-
-    const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
-      CALLER,
-    )
-
-    expect(account.error?.code).to.equal('not-configured')
   })
 
   it('answers at the deadline with the finished addresses and reports the rest unavailable', async () => {

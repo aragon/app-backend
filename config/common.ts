@@ -609,7 +609,6 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
      * steady state, the hourly budgets (global and per caller) cap a burst of new addresses.
      */
     VALUATION: {
-      PROVIDER: utils.configParser(sourceConfig, 'string', 'VALUATION_PROVIDER', 'debank'),
       DEBANK_API_KEY: utils.configParser(sourceConfig, 'string', 'DEBANK_API_KEY', null),
       DEBANK_BASE_URI: utils.configParser(sourceConfig, 'string', 'DEBANK_BASE_URI', 'https://pro-openapi.debank.com'),
       TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TIMEOUT', 10000),

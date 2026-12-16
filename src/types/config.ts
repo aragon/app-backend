@@ -214,7 +214,6 @@ export interface IConfig {
     MAX_PAGE_SIZE: number
   }
   VALUATION: {
-    PROVIDER: string
     DEBANK_API_KEY: string | null
     DEBANK_BASE_URI: string
     TIMEOUT: number
