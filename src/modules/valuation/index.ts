@@ -20,6 +20,7 @@ import ProviderModule from '@modules/provider'
 import type { IWorkspaceAccount, IWorkspaceValuation } from '@src/types/workspace'
 import { type HexAddress, type NetworksEnum, TestNetworks } from '@types'
 import Bottleneck from 'bottleneck'
+import ValuationMetrics, { type ValuationRefusal } from './metrics'
 import { type IValuationProvider, ValuationProviderError } from './provider'
 import DeBankProvider from './providers/debank'
 
@@ -38,7 +39,20 @@ interface IAddressBalances {
   usdByChainId: Record<number, number>
   asOf: string
 }
-type AddressResult = { balances: IAddressBalances } | { error: NonNullable<IWorkspaceValuation['error']> }
+/** `refused` says the read was turned away before the provider, even when a stale value was served instead. */
+type AddressResult = ({ balances: IAddressBalances } | { error: NonNullable<IWorkspaceValuation['error']> }) & {
+  refused?: ValuationRefusal
+}
+
+/** A read the module turned away before the provider: a spent budget, or a full limiter. */
+class ValuationRefusedError extends ValuationProviderError {
+  readonly reason: ValuationRefusal
+
+  constructor(reason: ValuationRefusal, ...args: ConstructorParameters<typeof ValuationProviderError>) {
+    super(...args)
+    this.reason = reason
+  }
+}
 
 const ValuationModule = {
   /**
@@ -87,6 +101,7 @@ const ValuationModule = {
         }
       })
       if (expired) logger.warn('Valuation: total timeout reached', llo({ pending }))
+      ValuationModule._warnRefused([...results.values()], caller)
     }
 
     return accounts.map(({ network, address, type, status, error }) => {
@@ -140,9 +155,10 @@ const ValuationModule = {
       )
       return { balances }
     } catch (error) {
+      const refused = error instanceof ValuationRefusedError ? { refused: error.reason } : {}
       // A slightly old value shows the account is used; an error would hide that.
-      if (cached) return { balances: cached.result }
-      return { error: ValuationModule._toError(error, address) }
+      if (cached) return { balances: cached.result, ...refused }
+      return { error: ValuationModule._toError(error, address), ...refused }
     }
   },
 
@@ -153,9 +169,8 @@ const ValuationModule = {
     caller: string,
     now: number,
   ): Promise<Record<number, number>> {
-    const bucket = Models.SafeCache.hourBucket(now)
-    const callerBudget = `valuation|budget|caller|${caller}|${bucket}`
-    const globalBudget = `valuation|budget|global|${bucket}`
+    const callerBudget = Models.SafeCache.valuationCallerBudgetId(caller, now)
+    const globalBudget = Models.SafeCache.valuationBudgetId(now)
 
     // A budget store error (Mongo down) is not caught here on purpose: it fails closed. `_read` then serves the stale
     // value or reports `unavailable`. Unlike the Safe reads, which fail open, a valuation is optional and every call
@@ -163,11 +178,16 @@ const ValuationModule = {
     //
     // The caller is charged before the global bucket is checked, so a refused request can still cost the caller one
     // unit when the global bucket is full. Accepted for now: the caller bucket is the abuse limit, not a quota.
-    const allowed =
-      (await Models.SafeCache.consumeBudget(callerBudget, config.VALUATION.BUDGET_PER_CALLER_PER_HOUR, now)) &&
-      (await Models.SafeCache.consumeBudget(globalBudget, config.VALUATION.BUDGET_GLOBAL_PER_HOUR, now))
-    if (!allowed) {
-      throw new ValuationProviderError(
+    let spent: ValuationRefusal | null = null
+    if (!(await Models.SafeCache.consumeBudget(callerBudget, config.VALUATION.BUDGET_PER_CALLER_PER_HOUR, now))) {
+      spent = 'caller'
+    } else if (!(await Models.SafeCache.consumeBudget(globalBudget, config.VALUATION.BUDGET_GLOBAL_PER_HOUR, now))) {
+      spent = 'global'
+    }
+    if (spent) {
+      ValuationMetrics.refused.inc({ reason: spent })
+      throw new ValuationRefusedError(
+        spent,
         'budget-exhausted',
         'Valuation budget for this hour is used up',
         Models.SafeCache.secondsToNextHour(now),
@@ -175,7 +195,10 @@ const ValuationModule = {
     }
 
     try {
-      return await BottleneckModule.getValuationLimiter().schedule(() => provider.getUsdByChain(address))
+      return await BottleneckModule.getValuationLimiter().schedule(() => {
+        ValuationMetrics.calls.inc()
+        return provider.getUsdByChain(address)
+      })
     } catch (error) {
       // Rejected by the limiter: nothing reached the provider, so the units are handed back.
       if (error instanceof Bottleneck.BottleneckError) {
@@ -183,13 +206,30 @@ const ValuationModule = {
           Models.SafeCache.refundBudget(callerBudget),
           Models.SafeCache.refundBudget(globalBudget),
         ]).catch(refundError => logger.warn('Valuation: budget refund failed', llo({ error: refundError })))
-        throw new ValuationProviderError(
+        ValuationMetrics.refused.inc({ reason: 'busy' })
+        throw new ValuationRefusedError(
+          'busy',
           'rate-limited',
           'Too many valuation reads in flight right now',
           OVERFLOW_RETRY_AFTER_SECONDS,
         )
       }
       throw error
+    }
+  },
+
+  /**
+   * One line per request, not per address: a spent budget would otherwise log every address of every request. It
+   * names the caller, to tell an hour spent for everyone from one caller asking too much.
+   */
+  _warnRefused(results: AddressResult[], caller: string): void {
+    const refused: Record<ValuationRefusal, number> = { caller: 0, global: 0, busy: 0 }
+    for (const result of results) if (result.refused) refused[result.refused] += 1
+    if (refused.caller || refused.global || refused.busy) {
+      logger.warn(
+        'Valuation reads refused before the provider',
+        llo({ caller, byCallerLimit: refused.caller, byGlobalLimit: refused.global, busy: refused.busy }),
+      )
     }
   },
 

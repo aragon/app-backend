@@ -3,6 +3,7 @@ import { Models } from '@dbModels'
 import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
 import ValuationModule from '@modules/valuation'
+import ValuationMetrics from '@modules/valuation/metrics'
 import { ValuationProviderError } from '@modules/valuation/provider'
 import DeBankProvider from '@modules/valuation/providers/debank'
 import { NetworksEnum } from '@types'
@@ -29,10 +30,15 @@ describe('Module: valuation', () => {
   let refundBudget: sinon.SinonStub
   let read: sinon.SinonStub
   let write: sinon.SinonStub
+  let warn: sinon.SinonStub
+  let refused: sinon.SinonSpy
+  let calls: sinon.SinonSpy
 
   beforeEach(() => {
     sandbox = sinon.createSandbox()
-    sandbox.stub(logger, 'warn')
+    warn = sandbox.stub(logger, 'warn') as unknown as sinon.SinonStub
+    refused = sandbox.spy(ValuationMetrics.refused, 'inc')
+    calls = sandbox.spy(ValuationMetrics.calls, 'inc')
     sandbox.stub(logger, 'error')
     sandbox.stub(DeBankProvider, 'isConfigured').returns(true)
     getUsdByChain = sandbox.stub(DeBankProvider, 'getUsdByChain').resolves({ 1: 1234.5, 8453: 10 })
@@ -198,6 +204,76 @@ describe('Module: valuation', () => {
     expect(consumeBudget.firstCall.args[1]).to.equal(config.VALUATION.BUDGET_PER_CALLER_PER_HOUR)
   })
 
+  describe('refusals and provider calls', () => {
+    const resolveBoth = () =>
+      ValuationModule.resolve(
+        [
+          { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE },
+          { network: NetworksEnum.ethereumMainnet, address: SAFE_B as never, ...RESOLVED_SAFE },
+        ],
+        CALLER,
+      )
+    const refusalWarnings = () =>
+      warn.getCalls().filter(call => call.args[0] === 'Valuation reads refused before the provider')
+
+    it('counts a refusal by the caller budget and warns once per request, naming the caller', async () => {
+      consumeBudget.resolves(false)
+
+      await resolveBoth()
+
+      expect(refused.getCalls().map(call => call.args[0])).to.deep.equal([{ reason: 'caller' }, { reason: 'caller' }])
+      expect(calls.called).to.equal(false)
+      expect(refusalWarnings()).to.have.length(1)
+      expect(refusalWarnings()[0].args[1]).to.include({ caller: CALLER, byCallerLimit: 2, byGlobalLimit: 0, busy: 0 })
+    })
+
+    it('counts a refusal by the global budget apart from the caller budget', async () => {
+      // The caller budget allows each read; the global one is spent.
+      consumeBudget.callsFake(async (id: string) => !id.includes('|global|'))
+
+      await resolveBoth()
+
+      expect(refused.getCalls().map(call => call.args[0])).to.deep.equal([{ reason: 'global' }, { reason: 'global' }])
+      expect(refusalWarnings()[0].args[1]).to.include({ byCallerLimit: 0, byGlobalLimit: 2 })
+    })
+
+    it('counts a full limiter as busy', async () => {
+      ;(BottleneckModule.getValuationLimiter as sinon.SinonStub).returns({
+        schedule: () => Promise.reject(new Bottleneck.BottleneckError('This job has been dropped')),
+      })
+
+      await resolveBoth()
+
+      expect(refused.getCalls().map(call => call.args[0])).to.deep.equal([{ reason: 'busy' }, { reason: 'busy' }])
+      expect(calls.called).to.equal(false)
+      expect(refusalWarnings()[0].args[1]).to.include({ busy: 2 })
+    })
+
+    it('counts a refusal that is answered with a stale value', async () => {
+      read.resolves({ result: BALANCES, fresh: false })
+      consumeBudget.resolves(false)
+
+      const result = await resolveBoth()
+
+      expect(result.every(account => account.status === 'available')).to.equal(true)
+      expect(refused.callCount).to.equal(2)
+      expect(refusalWarnings()).to.have.length(1)
+    })
+
+    it('counts each provider call, and a provider refusal is not one of ours', async () => {
+      getUsdByChain
+        .onFirstCall()
+        .rejects(new ValuationProviderError('budget-exhausted', 'DeBank capacity limit reached', 3600))
+
+      const result = await resolveBoth()
+
+      expect(calls.callCount).to.equal(2)
+      expect(result[0].error?.code).to.equal('budget-exhausted')
+      expect(refused.called).to.equal(false)
+      expect(refusalWarnings()).to.have.length(0)
+    })
+  })
+
   it('does not hand a spent caller budget to another caller reading the same address at the same time', async () => {
     const SPENT = '198.51.100.1'
     consumeBudget.callsFake(async (key: string) => !key.includes(`|caller|${SPENT}|`))
@@ -242,9 +318,11 @@ describe('Module: valuation', () => {
 
   it('answers at the deadline with the finished addresses and reports the rest unavailable', async () => {
     sandbox.stub(config.VALUATION, 'TOTAL_TIMEOUT').value(20)
-    getUsdByChain.callsFake((address: string) =>
-      address === SAFE_B ? new Promise(() => undefined) : Promise.resolve({ 1: 5 }),
-    )
+    let release = () => undefined as void
+    const slow = new Promise<Record<number, number>>(resolve => {
+      release = () => resolve({ 1: 5 })
+    })
+    getUsdByChain.callsFake((address: string) => (address === SAFE_B ? slow : Promise.resolve({ 1: 5 })))
 
     const result = await ValuationModule.resolve(
       [
@@ -256,5 +334,10 @@ describe('Module: valuation', () => {
 
     expect(result.map(({ status }) => status)).to.deep.equal(['available', 'unavailable'])
     expect(result[1].error).to.deep.equal({ code: 'unavailable', retryAfter: 10 })
+
+    // The read left running would stay joinable in `InFlight` for the rest of the run; let it finish.
+    release()
+    await slow
+    await new Promise(resolve => setImmediate(resolve))
   })
 })

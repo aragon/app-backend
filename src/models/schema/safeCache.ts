@@ -119,6 +119,16 @@ export default class SafeCache extends Model {
     return `safe|budget|registration-caller|${caller}|${this.hourBucket(now)}`
   }
 
+  /** The hourly count of wallet valuation provider calls across every caller. */
+  static valuationBudgetId(now: number): string {
+    return `valuation|budget|global|${this.hourBucket(now)}`
+  }
+
+  /** The hourly count of wallet valuation provider calls one caller made, inside the global budget. */
+  static valuationCallerBudgetId(caller: string, now: number): string {
+    return `valuation|budget|caller|${caller}|${this.hourBucket(now)}`
+  }
+
   /**
    * Add one upstream call to the current hour, charged only while the bucket is below the limit.
    *
