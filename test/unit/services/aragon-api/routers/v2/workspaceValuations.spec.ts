@@ -1,8 +1,10 @@
+import WorkspaceController from '@api/controllers/workspace'
 import MainRouter from '@api/routers'
 import { UNKNOWN_CALLER } from '@helpers/clientIp'
 import logger from '@logger'
 import ErrorMiddleware from '@middlewares/error'
 import ValuationModule from '@modules/valuation'
+import type { IWorkspaceAccountRef } from '@src/types/workspace'
 import { NetworksEnum } from '@types'
 import { expect } from 'chai'
 import Koa from 'koa'
@@ -24,11 +26,22 @@ const address = (index: number) => `0x${index.toString(16).padStart(40, '0')}`
 
 describe('Workspace valuations route', () => {
   let resolve: sinon.SinonStub
+  let getAccounts: sinon.SinonStub
 
   beforeEach(() => {
+    getAccounts = sinon.stub(WorkspaceController, 'getAccounts').callsFake(async ({ accounts }) => ({
+      data: accounts.map((account: IWorkspaceAccountRef) => ({
+        ...account,
+        type: 'safe' as const,
+        status: 'available' as const,
+        indexed: false,
+      })),
+    }))
     resolve = sinon
       .stub(ValuationModule, 'resolve')
-      .callsFake(async accounts => accounts.map(account => ({ ...account, status: 'available' as const, tvl: TVL })))
+      .callsFake(async accounts =>
+        accounts.map(({ network, address }) => ({ network, address, status: 'available' as const, tvl: TVL })),
+      )
   })
 
   afterEach(() => sinon.restore())
@@ -42,6 +55,16 @@ describe('Workspace valuations route', () => {
     expect(response.body).to.deep.equal({ data: [{ network: NETWORK, address: SAFE, status: 'available', tvl: TVL }] })
   })
 
+  it('values the accounts as getAccounts resolves them', async () => {
+    const accounts = [{ network: NETWORK, address: SAFE }]
+
+    await request().post('/v2/workspaces/query/valuations').send({ accounts })
+
+    expect(getAccounts.firstCall.args[0]).to.deep.equal({ accounts })
+    expect(resolve.firstCall.args[0]).to.deep.equal((await getAccounts.firstCall.returnValue).data)
+    expect(resolve.firstCall.args[1]).to.be.a('string')
+  })
+
   it('checksums the addresses at validation, before the module reads the accounts', async () => {
     const accounts = [
       { network: NETWORK, address: SAFE.toLowerCase() },
@@ -50,7 +73,7 @@ describe('Workspace valuations route', () => {
 
     await request().post('/v2/workspaces/query/valuations').send({ accounts })
 
-    expect(resolve.firstCall.args[0]).to.deep.equal([
+    expect(getAccounts.firstCall.args[0].accounts).to.deep.equal([
       { network: NETWORK, address: SAFE },
       { network: NetworksEnum.baseMainnet, address: SAFE },
     ])
@@ -118,6 +141,7 @@ describe('Workspace valuations route', () => {
       .send({ accounts: [valid] })
     expect(query.status).to.equal(400)
 
+    expect(getAccounts.notCalled).to.be.true
     expect(resolve.notCalled).to.be.true
   })
 })

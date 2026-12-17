@@ -17,8 +17,7 @@ import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
 import InFlight from '@modules/inFlight'
 import ProviderModule from '@modules/provider'
-import WorkspaceAccountScope from '@modules/workspace/accountScope'
-import type { IWorkspaceAccountRef, IWorkspaceValuation } from '@src/types/workspace'
+import type { IWorkspaceAccount, IWorkspaceValuation } from '@src/types/workspace'
 import { type HexAddress, type NetworksEnum, TestNetworks } from '@types'
 import Bottleneck from 'bottleneck'
 import { type IValuationProvider, ValuationProviderError } from './provider'
@@ -51,14 +50,18 @@ const ValuationModule = {
   },
 
   /**
-   * One valuation per account, in the order of the normalised (checksummed, de-duplicated) accounts. A testnet
-   * account is `unsupported` without a provider call; the others are read once per address.
+   * One valuation per account, in the order given. The accounts arrive resolved by `WorkspaceController.getAccounts`
+   * (checksummed, de-duplicated, typed), and only DAOs and Safes are valued: an account it resolved to neither
+   * answers with its status and error. A testnet account is `unsupported`. Neither makes a provider call; the others
+   * are read once per address.
    */
-  async resolve(accounts: IWorkspaceAccountRef[], caller: string): Promise<IWorkspaceValuation[]> {
-    const scoped = WorkspaceAccountScope.normalize(accounts)
-
+  async resolve(accounts: IWorkspaceAccount[], caller: string): Promise<IWorkspaceValuation[]> {
     const addresses = [
-      ...new Set(scoped.filter(({ network }) => !ValuationModule.isTestnet(network)).map(({ address }) => address)),
+      ...new Set(
+        accounts
+          .filter(({ network, type }) => type !== 'unknown' && !ValuationModule.isTestnet(network))
+          .map(({ address }) => address),
+      ),
     ]
     const results = new Map<string, AddressResult>()
 
@@ -86,8 +89,13 @@ const ValuationModule = {
       if (expired) logger.warn('Valuation: total timeout reached', llo({ pending }))
     }
 
-    return scoped.map(account => {
-      if (ValuationModule.isTestnet(account.network)) return { ...account, status: 'unsupported' }
+    return accounts.map(({ network, address, type, status, error }) => {
+      const account = { network, address }
+      if (ValuationModule.isTestnet(network)) return { ...account, status: 'unsupported' }
+      if (type === 'unknown') {
+        const { code, retryAfter } = error ?? { code: 'unavailable' }
+        return { ...account, status, error: { code, ...(retryAfter != null && { retryAfter }) } }
+      }
 
       const result = results.get(account.address)
       if (result && 'balances' in result) {

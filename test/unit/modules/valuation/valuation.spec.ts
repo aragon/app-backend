@@ -18,6 +18,8 @@ const SAFE_B = getAddress('0x0000000000000000000000000000000000000b0b')
 const CALLER = '203.0.113.7'
 const AS_OF = '2026-12-11T10:00:00.000Z'
 // Value per EVM chain id: 1 is Ethereum, 8453 is Base.
+// How `WorkspaceController.getAccounts` resolves a Safe; the module values only DAOs and Safes.
+const RESOLVED_SAFE = { type: 'safe', status: 'available', indexed: false } as const
 const BALANCES = { usdByChainId: { 1: 1000, 8453: 10 }, asOf: AS_OF }
 
 describe('Module: valuation', () => {
@@ -46,8 +48,8 @@ describe('Module: valuation', () => {
   it('reads the wallet once per address and reports the value of each network the address is on', async () => {
     const result = await ValuationModule.resolve(
       [
-        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never },
-        { network: NetworksEnum.baseMainnet, address: SAFE_A as never },
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE },
+        { network: NetworksEnum.baseMainnet, address: SAFE_A as never, ...RESOLVED_SAFE },
       ],
       CALLER,
     )
@@ -61,7 +63,7 @@ describe('Module: valuation', () => {
 
   it('reports zero for a network where the address holds nothing', async () => {
     const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.arbitrumMainnet, address: SAFE_A as never }],
+      [{ network: NetworksEnum.arbitrumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -71,7 +73,7 @@ describe('Module: valuation', () => {
 
   it('answers a testnet account unsupported without a provider call or a charge', async () => {
     const result = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumSepolia, address: SAFE_A as never }],
+      [{ network: NetworksEnum.ethereumSepolia, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -80,11 +82,56 @@ describe('Module: valuation', () => {
     expect(consumeBudget.called).to.equal(false)
   })
 
+  it('answers an account resolved as neither a DAO nor a Safe as resolved, without a call or a charge', async () => {
+    const result = await ValuationModule.resolve(
+      [
+        {
+          network: NetworksEnum.ethereumMainnet,
+          address: SAFE_A as never,
+          type: 'unknown',
+          status: 'unsupported',
+          indexed: false,
+          error: { code: 'not-found', retryAfter: undefined },
+        },
+        {
+          network: NetworksEnum.baseMainnet,
+          address: SAFE_A as never,
+          type: 'unknown',
+          status: 'unavailable',
+          indexed: false,
+          error: { code: 'connection-error', retryAfter: 30 },
+        },
+        {
+          network: NetworksEnum.ethereumMainnet,
+          address: SAFE_B as never,
+          type: 'dao',
+          status: 'available',
+          indexed: true,
+        },
+      ],
+      CALLER,
+    )
+
+    expect(getUsdByChain.calledOnceWith(SAFE_B)).to.equal(true)
+    // The one read takes a slot of the caller budget and one of the global budget.
+    expect(consumeBudget.callCount).to.equal(2)
+    expect(result.slice(0, 2)).to.deep.equal([
+      { network: NetworksEnum.ethereumMainnet, address: SAFE_A, status: 'unsupported', error: { code: 'not-found' } },
+      {
+        network: NetworksEnum.baseMainnet,
+        address: SAFE_A,
+        status: 'unavailable',
+        error: { code: 'connection-error', retryAfter: 30 },
+      },
+    ])
+    expect(result[2]).to.include({ address: SAFE_B, status: 'available' })
+  })
+
   it('serves a fresh cached value without a call or a charge', async () => {
     read.resolves({ result: BALANCES, fresh: true })
 
     const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
+      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -94,7 +141,10 @@ describe('Module: valuation', () => {
   })
 
   it('caches the breakdown of a fresh read under a key that names the provider', async () => {
-    await ValuationModule.resolve([{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }], CALLER)
+    await ValuationModule.resolve(
+      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
+      CALLER,
+    )
 
     const [id, value, , ttl, stale] = write.firstCall.args
     expect(id).to.equal(`valuation|v2|debank|${SAFE_A.toLowerCase()}`)
@@ -107,7 +157,7 @@ describe('Module: valuation', () => {
     getUsdByChain.rejects(new ValuationProviderError('unavailable', 'down'))
 
     const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
+      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -121,8 +171,8 @@ describe('Module: valuation', () => {
 
     const result = await ValuationModule.resolve(
       [
-        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never },
-        { network: NetworksEnum.ethereumMainnet, address: SAFE_B as never },
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE },
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_B as never, ...RESOLVED_SAFE },
       ],
       CALLER,
     )
@@ -136,7 +186,7 @@ describe('Module: valuation', () => {
     sandbox.useFakeTimers({ now: Date.parse('2026-08-26T14:01:00Z'), toFake: ['Date'] })
 
     const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
+      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -151,7 +201,7 @@ describe('Module: valuation', () => {
   it('does not hand a spent caller budget to another caller reading the same address at the same time', async () => {
     const SPENT = '198.51.100.1'
     consumeBudget.callsFake(async (key: string) => !key.includes(`|caller|${SPENT}|`))
-    const accounts = [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }]
+    const accounts = [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }]
 
     const [[spent], [healthy]] = await Promise.all([
       ValuationModule.resolve(accounts, SPENT),
@@ -169,7 +219,7 @@ describe('Module: valuation', () => {
     })
 
     const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
+      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -181,7 +231,7 @@ describe('Module: valuation', () => {
     ;(DeBankProvider.isConfigured as sinon.SinonStub).returns(false)
 
     const [account] = await ValuationModule.resolve(
-      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never }],
+      [{ network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE }],
       CALLER,
     )
 
@@ -198,8 +248,8 @@ describe('Module: valuation', () => {
 
     const result = await ValuationModule.resolve(
       [
-        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never },
-        { network: NetworksEnum.ethereumMainnet, address: SAFE_B as never },
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_A as never, ...RESOLVED_SAFE },
+        { network: NetworksEnum.ethereumMainnet, address: SAFE_B as never, ...RESOLVED_SAFE },
       ],
       CALLER,
     )

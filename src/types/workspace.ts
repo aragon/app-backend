@@ -129,6 +129,9 @@ export interface IWorkspaceValuation extends IWorkspaceAccountRef {
     /** When the provider value was read, ISO 8601. It can be older than the request: values are cached. */
     asOf: string
   }
-  /** Set when `status` is `unavailable`; `retryAfter` is in seconds. */
+  /**
+   * Set when `status` is `unavailable`, and when it is `unsupported` because the account is neither a DAO nor a
+   * Safe; `retryAfter` is in seconds.
+   */
   error?: { code: string; retryAfter?: number }
 }

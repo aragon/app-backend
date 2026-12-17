@@ -107,11 +107,13 @@ const WorkspaceController = {
   },
 
   /**
-   * Total value of the wallet behind each account, for accounts the backend may not index. `caller` is who asked:
-   * its provider calls count against its hourly limit, as `ClientIpHelper.callerKey` gives it.
+   * Total value of the wallet behind each account, for accounts the backend may not index. Only DAOs and Safes are
+   * valued, so the accounts are resolved first, as `getAccounts` resolves them. `caller` is who asked: its provider
+   * calls count against its hourly limit, as `ClientIpHelper.callerKey` gives it.
    */
   async getValuations({ accounts }: { accounts: IWorkspaceAccountRef[] }, caller: string) {
-    return { data: await ValuationModule.resolve(accounts, caller) }
+    const resolved = (await WorkspaceController.getAccounts({ accounts })).data
+    return { data: await ValuationModule.resolve(resolved, caller) }
   },
 
   async getGovernances({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }) {
