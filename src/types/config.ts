@@ -213,6 +213,19 @@ export interface IConfig {
     REGISTRATION_PER_CALLER_PER_HOUR: number
     MAX_PAGE_SIZE: number
   }
+  VALUATION: {
+    DEBANK_API_KEY: string | null
+    DEBANK_BASE_URI: string
+    TIMEOUT: number
+    TOTAL_TIMEOUT: number
+    MAX_CONCURRENT: number
+    MIN_TIME: number
+    HIGH_WATER: number
+    CACHE_TTL: number
+    STALE_WINDOW: number
+    BUDGET_GLOBAL_PER_HOUR: number
+    BUDGET_PER_CALLER_PER_HOUR: number
+  }
   CONTRACTS: {
     ENS_REGISTRY: string
   }

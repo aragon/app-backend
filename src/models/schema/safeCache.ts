@@ -1,7 +1,11 @@
 /**
- * Shared Mongo state for Safe body reads.
+ * Shared Mongo state for Safe body reads, and for wallet valuations (`ValuationModule`).
  *
- * The collection stores cache payloads and the global hourly upstream-call counter. Mongo is required
+ * The model is a generic keyed cache plus hourly budget counters; only the key builders are Safe-specific.
+ * Key namespaces keep consumers apart: `safe|...` for Safe reads and budgets, `valuation|...` for valuation
+ * cache entries and budgets. Pick a new prefix for any other consumer, and never reuse these two.
+ *
+ * The collection stores cache payloads and the hourly upstream-call counters. Mongo is required
  * here because `aragon-api` can run in multiple workers/containers and all of them must observe the
  * same Safe queue cache and quota.
  *
@@ -17,6 +21,7 @@ import { ICollectionNames, ISafeCacheKind, ISafeReadKind, type NetworksEnum } fr
 import { Model, Schema } from 'mongoose'
 
 const customName = ICollectionNames.SafeCache
+const HOUR_MS = 60 * 60 * 1000
 
 @modelOptions({
   schemaOptions: {
@@ -57,6 +62,11 @@ export default class SafeCache extends Model {
   /** The hour a budget bucket covers, e.g. `2026-08-26T14`. */
   static hourBucket(now: number): string {
     return new Date(now).toISOString().slice(0, 13)
+  }
+
+  /** Seconds until the next UTC hour, when every bucket `hourBucket` names starts over: the `retryAfter` of a spent budget. */
+  static secondsToNextHour(now: number): number {
+    return Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000)
   }
 
   static cacheKey(network: NetworksEnum, address: string, kind: ISafeReadKind, page = ''): string {
@@ -107,6 +117,16 @@ export default class SafeCache extends Model {
   /** The hourly count of Safes one caller registered from workspaces, inside the registration cap. */
   static registrationCallerBudgetId(caller: string, now: number): string {
     return `safe|budget|registration-caller|${caller}|${this.hourBucket(now)}`
+  }
+
+  /** The hourly count of wallet valuation provider calls across every caller. */
+  static valuationBudgetId(now: number): string {
+    return `valuation|budget|global|${this.hourBucket(now)}`
+  }
+
+  /** The hourly count of wallet valuation provider calls one caller made, inside the global budget. */
+  static valuationCallerBudgetId(caller: string, now: number): string {
+    return `valuation|budget|caller|${caller}|${this.hourBucket(now)}`
   }
 
   /**

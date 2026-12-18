@@ -19,6 +19,25 @@ async function readRequest(ctx: RouterContext, schema: Joi.ObjectSchema) {
   return result.params.request
 }
 
+/**
+ * The caller key the per-caller limits are charged to. Without a readable client IP every such request shares one
+ * limit; the app's proxy always forwards it, so outside local runs check what strips the headers on the way.
+ */
+function readCaller(ctx: RouterContext, endpoint: string): string {
+  const caller = ClientIpHelper.callerKey(ctx.request.headers)
+  if (caller === UNKNOWN_CALLER) {
+    logger.warn(
+      `Workspace ${endpoint} request without a readable client IP`,
+      llo({
+        vercelForwardedFor: ctx.request.headers['x-vercel-forwarded-for'] != null,
+        forwardedFor: ctx.request.headers['x-forwarded-for'] != null,
+        userAgent: ctx.request.get('user-agent') || null,
+      }),
+    )
+  }
+  return caller
+}
+
 const WorkspaceRouter = {
   async getSuggestions(ctx: RouterContext) {
     const { address } = await ValidationSchema.validateParams(WorkspaceSchema.suggestionAddress, ctx.params)
@@ -28,6 +47,11 @@ const WorkspaceRouter = {
 
   async getAccounts(ctx: RouterContext) {
     ctx.body = await WorkspaceController.getAccounts(await readRequest(ctx, WorkspaceSchema.accounts))
+  },
+
+  async getValuations(ctx: RouterContext) {
+    const request = await readRequest(ctx, WorkspaceSchema.valuations)
+    ctx.body = await WorkspaceController.getValuations(request, readCaller(ctx, 'valuations'))
   },
 
   async getGovernances(ctx: RouterContext) {
@@ -56,20 +80,7 @@ const WorkspaceRouter = {
 
   async track(ctx: RouterContext) {
     const request = await readRequest(ctx, WorkspaceSchema.track)
-    const caller = ClientIpHelper.callerKey(ctx.request.headers)
-    if (caller === UNKNOWN_CALLER) {
-      // The app's proxy always forwards the client IP, so this should not happen outside local runs. If it
-      // does, every such request shares one registration limit: check what strips the headers on the way.
-      logger.warn(
-        'Workspace track request without a readable client IP',
-        llo({
-          vercelForwardedFor: ctx.request.headers['x-vercel-forwarded-for'] != null,
-          forwardedFor: ctx.request.headers['x-forwarded-for'] != null,
-          userAgent: ctx.request.get('user-agent') || null,
-        }),
-      )
-    }
-    ctx.body = await WorkspaceController.track(request, caller)
+    ctx.body = await WorkspaceController.track(request, readCaller(ctx, 'track'))
   },
 
   router(): Router {
@@ -82,6 +93,23 @@ const WorkspaceRouter = {
     router.post('/query/proposals', WorkspaceRouter.getProposals)
     router.post('/query/members', WorkspaceRouter.getMembers)
     router.post('/query/todo', WorkspaceRouter.getTodo)
+
+    /**
+     * @api {post} /workspaces/query/valuations Value of the wallet behind each account, on its network
+     * @apiName WorkspaceValuations
+     * @apiGroup Workspace
+     * @apiDescription Max 50 accounts. Only DAOs and Safes are valued, indexed or not: each account is resolved as
+     * `/query/accounts` resolves it, and an address that is neither gets no value and costs no provider call. The
+     * value is what the account's address holds on the account's own network (DeFi positions included), so the same
+     * address on two networks has two values. One entry per account, with `status`: `available` (with
+     * `tvl: { usd, asOf }`, `asOf` can be up to a day old; `0.00` when the address holds nothing there),
+     * `unsupported` (a testnet, or neither a DAO nor a Safe on that network - then with `error.code` `not-found` or
+     * `unsupported-chain`) or `unavailable` (with `error.code` and, when known, `error.retryAfter` in seconds: ask
+     * again later).
+     * A failed account never fails the request. Match entries by network and address: the list is de-duplicated
+     * and the addresses are checksummed.
+     */
+    router.post('/query/valuations', WorkspaceRouter.getValuations)
 
     /**
      * @api {post} /workspaces/track Register the Safes of a workspace for tracking
