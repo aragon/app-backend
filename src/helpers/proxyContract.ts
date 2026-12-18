@@ -13,6 +13,13 @@ const BEACON_SIGNATURES = ['implementation'] as const
 
 const ProxyContractHelper = {
   /**
+   * Safe proxy 1.0.0 runtime code without its compiler metadata. That proxy forwards every call, has
+   * no `masterCopy()` of its own and keeps its singleton in storage slot 0.
+   */
+  SAFE_PROXY_1_0_0_CODE:
+    '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054163660008037600080366000845af43d6000803e6000811415603d573d6000fd5b3d6000f3fe',
+
+  /**
    * The bytecode of a minimal proxy follows a specific pattern where the implementation address is embedded
    * after a specific opcode sequence. This function decodes that pattern to retrieve the implementation address.
    *
@@ -102,7 +109,7 @@ const ProxyContractHelper = {
     network: NetworksEnum,
     // Callers that know which standard they are talking to can narrow this. A beacon is defined by
     // implementation() alone, so asking it for getImplementation() first risks an unrelated answer.
-    // masterCopy() is how a Safe proxy answers for its singleton, which it keeps in storage slot 0
+    // masterCopy() is how a Safe proxy 1.1.1+ answers for its singleton, which it keeps in storage slot 0
     // rather than in an EIP-1967 slot.
     signatures: readonly ('getImplementation' | 'implementation' | 'masterCopy')[] = [
       'getImplementation',
@@ -180,10 +187,14 @@ const ProxyContractHelper = {
         )
       }
 
-      // Check minimal proxy pattern if other slots failed
+      // Check minimal proxy pattern, then Safe proxy 1.0.0, if other slots failed
       if (!implementationAddress) {
         const code = await ContractHelper.getBytecode(address, network)
         implementationAddress = code ? ProxyContractHelper._getImplementationForMinimalProxy(code) : null
+
+        if (!implementationAddress && code?.startsWith(ProxyContractHelper.SAFE_PROXY_1_0_0_CODE)) {
+          implementationAddress = await ProxyContractHelper.getAddressFromStorage(provider, address, '0x0', network)
+        }
       }
 
       // A beacon proxy is resolved before any view call. The beacon slot is authoritative, whereas

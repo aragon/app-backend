@@ -5,6 +5,7 @@ import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
 import ProviderModule from '@modules/provider'
 import { SafeReadError } from '@modules/safe/safeError'
+import { SAFE_PROXY_1_0_0_BYTECODE } from '@test/mock/safeProxy'
 import { NetworksEnum } from '@types'
 import { expect } from 'chai'
 import * as ethers from 'ethers'
@@ -31,6 +32,7 @@ describe('Module: safe/safeChainReader', () => {
     nonce: sinon.SinonStub
     VERSION: sinon.SinonStub
     getModulesPaginated: sinon.SinonStub
+    getModules: sinon.SinonStub
   }
 
   const reader = (realRetry = false) =>
@@ -64,6 +66,7 @@ describe('Module: safe/safeChainReader', () => {
       nonce: sandbox.stub().resolves(7n),
       VERSION: sandbox.stub().resolves('1.4.1'),
       getModulesPaginated: sandbox.stub().resolves([[OWNER], ethers.ZeroAddress]),
+      getModules: sandbox.stub().resolves([]),
     }
     sandbox.stub(ProviderModule, 'getAnyRpcProvider').returns(provider as never)
     sandbox.stub(BottleneckModule, 'getNodeLimiter').returns({ schedule: (fn: () => unknown) => fn() } as never)
@@ -105,6 +108,13 @@ describe('Module: safe/safeChainReader', () => {
     it('returns true when the selector and owners are present', async () => {
       const selector = PluginDetector._generateFunctionHash(PluginDetector.SAFE_WALLET)
       sandbox.stub(ContractHelper, 'getBytecode').resolves(selector)
+
+      expect(await reader().isSafe(NETWORK, ADDRESS)).to.be.true
+      expect(contract.getOwners.calledOnce).to.be.true
+    })
+
+    it('returns true for a Safe proxy 1.0.0 when owners are present', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(SAFE_PROXY_1_0_0_BYTECODE)
 
       expect(await reader().isSafe(NETWORK, ADDRESS)).to.be.true
       expect(contract.getOwners.calledOnce).to.be.true
@@ -177,6 +187,29 @@ describe('Module: safe/safeChainReader', () => {
       guard: OWNER,
     })
     expect(contract.getOwners.calledTwice).to.equal(true)
+  })
+
+  it('reads the modules of a Safe 1.0.0 with getModules', async () => {
+    provider.getCode.resolves(SAFE_PROXY_1_0_0_BYTECODE)
+    contract.VERSION.resolves('1.0.0')
+    contract.getModules.resolves([OWNER])
+
+    const info = await reader().readInfo(NETWORK, ADDRESS)
+
+    expect(info.modules).to.deep.equal([OWNER])
+    expect(contract.getModulesPaginated.notCalled).to.be.true
+  })
+
+  it('fails the info read when a Safe 1.2.0 returns malformed modules, without falling back to getModules', async () => {
+    contract.VERSION.resolves('1.2.0')
+    contract.getModulesPaginated.rejects(Object.assign(new Error('could not decode result data'), { code: 'BAD_DATA' }))
+
+    const error = await reader()
+      .readInfo(NETWORK, ADDRESS)
+      .catch((e: unknown) => e)
+
+    expect((error as SafeReadError).code).to.equal('connection-error')
+    expect(contract.getModules.notCalled).to.be.true
   })
 
   it('returns a null guard when the guard storage slot is zero', async () => {
