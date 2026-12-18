@@ -9,6 +9,7 @@ import { BlockchainLogCrawler } from '@modules/crawlers'
 import ProxyWeb3Provider from '@modules/proxyProvider'
 import { ProxyToken } from '@modules/proxyToken'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
+import { SafeCreationBlockError } from '@modules/safe/safeTracking'
 import { DaoAssets, SafeAssetSyncError } from '@services/aragon-dao/daoAssets'
 import { DaoTransactions as DaoTransactionsService, SafeCrawlStoppedError } from '@services/aragon-dao/daoTransactions'
 import {
@@ -1341,13 +1342,26 @@ describe('AragonDao: registered Safe transfers', () => {
       })
     })
 
-    it('does not stamp a Safe whose crawl was skipped', async () => {
+    it('does not stamp a Safe with no creation block, and fails the job so the queue retries it', async () => {
       await Models.SafeAccount.track(network, safeAddress)
 
-      await DaoTransactionsService.start(params)
+      await expect(DaoTransactionsService.start(params)).to.be.rejectedWith(SafeCreationBlockError)
 
       expect(crawl.notCalled).to.be.true
       expect(await syncedAt()).to.be.null
+      // The explorer not having indexed a new Safe yet is expected and retried: a warning, not an error report.
+      expect((logger.warn as sinon.SinonStub).calledWith('No creation block for the Safe yet, transfer crawl retried'))
+        .to.be.true
+      expect((logger.error as sinon.SinonStub).calledWith('Error start DaoTransactions')).to.be.false
+    })
+
+    it('fails the job of a Safe whose creation block lookup threw, so the queue retries it', async () => {
+      await Models.SafeAccount.track(network, safeAddress)
+      ;(ProxyWeb3Provider.fetchContractCreation as sinon.SinonStub).rejects(new Error('explorer down'))
+
+      await expect(DaoTransactionsService.start(params)).to.be.rejectedWith('explorer down')
+
+      expect(crawl.notCalled).to.be.true
     })
 
     it('does not stamp the Safe row of an address that is also a DAO', async () => {
@@ -1552,12 +1566,12 @@ describe('AragonDao: registered Safe transfers', () => {
     })
   }
 
-  it('writes no progress until the explorer finds the creation block', async () => {
+  it('writes no progress until the explorer finds the creation block, then crawls on the retry', async () => {
     await Models.SafeAccount.track(network, safeAddress)
     const creation = ProxyWeb3Provider.fetchContractCreation as sinon.SinonStub
     creation.onSecondCall().resolves({ blockNumber: '987' } as any)
 
-    await DaoTransactionsService.start(params)
+    await expect(DaoTransactionsService.start(params)).to.be.rejectedWith(SafeCreationBlockError)
 
     expect(crawl.notCalled).to.be.true
     expect(await Models.ConfigIndexer.countDocuments()).to.equal(0)
