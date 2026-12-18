@@ -155,7 +155,10 @@ const RabbitMQHelper = {
               }
               channel.ack(msg)
             } catch (handlerErr) {
-              logger.error('Error in messageHandler', llo({ queueName, data, error: handlerErr }))
+              // An error-level log reaches Sentry. With a bounded retry a failure is expected to clear on a later
+              // attempt, so only the last one is reported as an error - dropped or dead-lettered, below - and each
+              // retry it schedules is a warning. A queue without one reports every failure.
+              if (!options.retry) logger.error('Error in messageHandler', llo({ queueName, data, error: handlerErr }))
               if (options.retry) {
                 const previousAttempts = getRetryAttempt(msg.properties.headers)
                 const attempt = previousAttempts + 1
@@ -203,7 +206,7 @@ const RabbitMQHelper = {
                 } catch (retryErr) {
                   logger.error(
                     'Failed to schedule retry or dead-letter message',
-                    llo({ queueName, data, error: retryErr }),
+                    llo({ queueName, data, error: retryErr, handlerError: handlerErr }),
                   )
                   await RabbitMQHelper.executeWithMutex(() => RabbitMQHelper.activeJobs.delete(uniqueKey))
                   try {
