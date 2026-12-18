@@ -11,17 +11,9 @@ import { Interface } from 'ethers'
 
 const safeReceivedTopic = new Interface(SafeNativeEvents.abi).getEvent('SafeReceived')?.topicHash!
 
-/**
- * A tracked Safe whose creation block no explorer could give yet. An explorer indexes a contract a factory
- * deployed only some time after its block - a minute or more - while a workspace registers a new Safe within
- * seconds of it. Thrown, not answered with nothing, so the transfer job fails and the queue's retry asks again
- * once the explorer caught up.
- */
+/** A tracked Safe no explorer has the creation block of yet. Thrown so the transfer job is retried. */
 export class SafeCreationBlockError extends Error {
-  constructor(
-    readonly network: NetworksEnum,
-    readonly address: HexAddress,
-  ) {
+  constructor(network: NetworksEnum, address: HexAddress) {
     super(`No creation block for the Safe ${address} on ${network} yet`)
     this.name = 'SafeCreationBlockError'
   }
@@ -47,10 +39,7 @@ const SafeTrackingModule = {
     await SafeTrackingModule.queueTransfers(network, address, true)
   },
 
-  /**
-   * The tracked Safe to crawl from its creation block, or null when the Safe is not tracked: nothing to sync.
-   * Throws `SafeCreationBlockError` when it is tracked but no explorer knows its creation block yet.
-   */
+  /** The tracked Safe to crawl, or null when it is not tracked. Throws `SafeCreationBlockError` without a block. */
   async holder(
     network: NetworksEnum,
     address: HexAddress,

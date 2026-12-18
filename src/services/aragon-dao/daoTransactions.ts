@@ -75,8 +75,7 @@ export const DaoTransactions = {
   },
 
   _run: async ({ daoAddress, network, reset, resetExecutions }: IQueueDaoTransactions) => {
-    // Set once the holder is known not to be a DAO: a registered Safe, whose first sync waits on this crawl. Set
-    // before the Safe lookup, so a creation block no explorer has yet fails the job for the queue to retry.
+    // A registered Safe, whose first sync waits on this crawl. Set before the Safe lookup, so its failures are retried.
     let isSafe = false
     try {
       const startTime = Date.now()

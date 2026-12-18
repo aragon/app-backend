@@ -356,13 +356,8 @@ describe('Module: SafeTracking', () => {
         await Models.SafeAccount.track(NETWORK, SAFE)
         sandbox.stub(ProxyWeb3Provider, 'fetchContractCreation').resolves({ blockNumber } as any)
 
-        const error = await SafeTrackingModule.holder(NETWORK, SAFE).then(
-          () => null,
-          caught => caught,
-        )
+        await expect(SafeTrackingModule.holder(NETWORK, SAFE)).to.be.rejectedWith(SafeCreationBlockError)
 
-        expect(error).to.be.instanceOf(SafeCreationBlockError)
-        expect(error).to.include({ network: NETWORK, address: SAFE })
         expect((await Models.SafeAccount.findTracked(NETWORK, SAFE))?.blockNumber).to.be.null
         expect(await Models.ConfigIndexer.countDocuments()).to.equal(0)
       })
