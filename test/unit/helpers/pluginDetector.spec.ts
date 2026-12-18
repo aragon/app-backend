@@ -9,6 +9,10 @@ import { beforeEach } from 'mocha'
 import * as sinon from 'sinon'
 import { SinonSandbox } from 'sinon'
 
+/** Runtime code of a Safe proxy 1.0.0 (`proxyRuntimeCode()` of ProxyFactory 1.0.0 on mainnet). */
+const SAFE_PROXY_1_0_0_BYTECODE =
+  '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054163660008037600080366000845af43d6000803e6000811415603d573d6000fd5b3d6000f3fea165627a7a723058201e7d648b83cfac072cbccefc2ffc62a6999d4a050ee87a721942de1da9670db80029'
+
 describe('Helper: PluginDetector', () => {
   let sandbox: SinonSandbox
 
@@ -254,6 +258,13 @@ describe('Helper: PluginDetector', () => {
       const safeWalletBytecode = '0x' + PluginDetector._generateFunctionHash(PluginDetector.SAFE_WALLET).substring(2)
 
       sandbox.stub(ContractHelper, 'getBytecode').resolves(safeWalletBytecode)
+
+      const result = await PluginDetector.detectAddressType('0xSafeAddress', NetworksEnum.ethereumMainnet)
+      expect(result).to.equal(VotingBodyBrandIdentity.SAFE)
+    })
+
+    it('should return SAFE for a Safe proxy 1.0.0', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(SAFE_PROXY_1_0_0_BYTECODE)
 
       const result = await PluginDetector.detectAddressType('0xSafeAddress', NetworksEnum.ethereumMainnet)
       expect(result).to.equal(VotingBodyBrandIdentity.SAFE)

@@ -109,6 +109,13 @@ describe('Module: safe/safeChainReader', () => {
       expect(await reader().isSafe(NETWORK, ADDRESS)).to.be.true
       expect(contract.getOwners.calledOnce).to.be.true
     })
+
+    it('returns true for a Safe proxy 1.0.0 when owners are present', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(PluginDetector.SAFE_PROXY_1_0_0_CODE)
+
+      expect(await reader().isSafe(NETWORK, ADDRESS)).to.be.true
+      expect(contract.getOwners.calledOnce).to.be.true
+    })
   })
 
   it('reads and normalizes the live chain nonce', async () => {
