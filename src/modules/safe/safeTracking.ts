@@ -2,7 +2,6 @@ import { SafeNativeEvents } from '@artifacts/Safe'
 import { Models } from '@dbModels'
 import { DaoTransferHandler } from '@handlers/daoTransferHanlder'
 import RabbitMQHelper from '@helpers/rabbitMQ'
-import logger from '@logger'
 import ProxyWeb3Provider from '@modules/proxyProvider'
 import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
 import SafeDaoAssociationsModule from '@modules/safe/safeDaoAssociations'
@@ -10,9 +9,23 @@ import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
 import { EnumQueueName, type HexAddress, type IQueueSafeTrack, type NetworksEnum } from '@types'
 import { Interface } from 'ethers'
 
-const llo = logger.logMeta.bind(null, { service: 'module:SafeTracking' })
-
 const safeReceivedTopic = new Interface(SafeNativeEvents.abi).getEvent('SafeReceived')?.topicHash!
+
+/**
+ * A tracked Safe whose creation block no explorer could give yet. An explorer indexes a contract a factory
+ * deployed only some time after its block - a minute or more - while a workspace registers a new Safe within
+ * seconds of it. Thrown, not answered with nothing, so the transfer job fails and the queue's retry asks again
+ * once the explorer caught up.
+ */
+export class SafeCreationBlockError extends Error {
+  constructor(
+    readonly network: NetworksEnum,
+    readonly address: HexAddress,
+  ) {
+    super(`No creation block for the Safe ${address} on ${network} yet`)
+    this.name = 'SafeCreationBlockError'
+  }
+}
 
 const SafeTrackingModule = {
   nativeDepositEvent: {
@@ -34,6 +47,10 @@ const SafeTrackingModule = {
     await SafeTrackingModule.queueTransfers(network, address, true)
   },
 
+  /**
+   * The tracked Safe to crawl from its creation block, or null when the Safe is not tracked: nothing to sync.
+   * Throws `SafeCreationBlockError` when it is tracked but no explorer knows its creation block yet.
+   */
   async holder(
     network: NetworksEnum,
     address: HexAddress,
@@ -42,10 +59,7 @@ const SafeTrackingModule = {
     if (!row) return null
 
     const blockNumber = row.blockNumber ?? (await SafeTrackingModule._creationBlock(network, address))
-    if (!blockNumber) {
-      logger.warn('No creation block for the Safe, transfer crawl skipped', llo({ network, address }))
-      return null
-    }
+    if (!blockNumber) throw new SafeCreationBlockError(network, address)
     return { id: row.id, address: row.safeAddress, network: row.network, blockNumber }
   },
 

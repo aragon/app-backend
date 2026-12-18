@@ -61,10 +61,13 @@ const AragonDaoService: IService = {
         await DaoTransactions.start({ daoAddress, network, reset, resetExecutions })
       },
       {
+        // Retries after 2 s doubling up to 256 s, about 8.5 min in all: quick for a transient RPC failure, and long
+        // enough for an explorer to index a Safe registered seconds after its deployment (measured at ~85 s on
+        // Sepolia), whose crawl cannot start before its creation block is known.
         retry: {
-          maxAttempts: 6,
+          maxAttempts: 9,
           baseDelayMs: 2000,
-          maxDelayMs: 60000,
+          maxDelayMs: 300000,
         },
       },
     )

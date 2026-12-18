@@ -11,7 +11,7 @@ import type Dao from '@models/schema/dao'
 import { BlockchainLogCrawler } from '@modules/crawlers'
 import DbTx from '@modules/dbTx'
 import SafeNativeTransfersModule from '@modules/safe/safeNativeTransfers'
-import SafeTrackingModule from '@modules/safe/safeTracking'
+import SafeTrackingModule, { SafeCreationBlockError } from '@modules/safe/safeTracking'
 import { DaoAssets } from '@services/aragon-dao/daoAssets'
 import { IDaoTransferLogs, type IQueueDaoTransactions, ITransactionType, NetworksEnum, TokenTransfer } from '@types'
 import { Interface, zeroPadValue } from 'ethers'
@@ -75,16 +75,17 @@ export const DaoTransactions = {
   },
 
   _run: async ({ daoAddress, network, reset, resetExecutions }: IQueueDaoTransactions) => {
-    // Set once the holder is known to be a registered Safe, whose first sync waits on this crawl.
+    // Set once the holder is known not to be a DAO: a registered Safe, whose first sync waits on this crawl. Set
+    // before the Safe lookup, so a creation block no explorer has yet fails the job for the queue to retry.
     let isSafe = false
     try {
       const startTime = Date.now()
       logger.verbose('Start DaoTransactions', llo({ daoAddress, startTime }))
 
       const daoDb = await Models.Dao.findByAddress(daoAddress, network)
+      isSafe = daoDb == null
       const holder = daoDb ?? (await SafeTrackingModule.holder(network, daoAddress))
       if (!holder) return
-      isSafe = daoDb == null
       const nativeDepositEvent = daoDb ? DaoTransactions.nativeDepositEvent : SafeTrackingModule.nativeDepositEvent
 
       if (resetExecutions && daoDb) {
@@ -254,6 +255,8 @@ export const DaoTransactions = {
     } catch (error) {
       if (error instanceof SafeCrawlStoppedError) {
         logger.warn('Safe transfer crawl stopped short', llo({ daoAddress, network, stopped: error.stopped }))
+      } else if (error instanceof SafeCreationBlockError) {
+        logger.warn('No creation block for the Safe yet, transfer crawl retried', llo({ daoAddress, network }))
       } else {
         logger.error('Error start DaoTransactions', llo({ daoAddress, error }))
       }
