@@ -29,6 +29,12 @@ const PluginDetector = {
   ],
   HAS_TARGET: ['getTargetConfig()'],
   SAFE_WALLET: 'masterCopy()',
+  /**
+   * Safe proxy 1.0.0 runtime code without its compiler metadata. That proxy forwards every call and has
+   * no `masterCopy()` of its own, so it is recognised by its code.
+   */
+  SAFE_PROXY_1_0_0_CODE:
+    '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054163660008037600080366000845af43d6000803e6000811415603d573d6000fd5b3d6000f3fe',
   LOCK_TO_VOTE_FUNCTIONS: [
     'usedVotingPower(uint256,address)',
     'currentTokenSupply()',
@@ -51,6 +57,12 @@ const PluginDetector = {
 
   _generateFunctionHash(functionSignature: string): string {
     return keccak256(Buffer.from(functionSignature)).slice(0, 10)
+  },
+
+  /** Whether `code` is a Safe proxy: 1.1.1 and later expose `masterCopy()`, 1.0.0 is matched by its code. */
+  isSafeProxy(code: string): boolean {
+    const masterCopySelector = PluginDetector._generateFunctionHash(PluginDetector.SAFE_WALLET).slice(2)
+    return code.includes(masterCopySelector) || code.startsWith(PluginDetector.SAFE_PROXY_1_0_0_CODE)
   },
 
   async detectPluginType(address: string, network: NetworksEnum): Promise<IPluginInfo> {
@@ -142,8 +154,7 @@ const PluginDetector = {
         return VotingBodyBrandIdentity.EOA
       }
 
-      const signature = PluginDetector._generateFunctionHash(PluginDetector.SAFE_WALLET)
-      if (code.includes(signature.replace('0x', ''))) {
+      if (PluginDetector.isSafeProxy(code)) {
         return VotingBodyBrandIdentity.SAFE
       }
 
