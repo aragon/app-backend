@@ -404,6 +404,8 @@ describe('Model: Vote', () => {
         expect(data[0].proposal).to.not.be.null
         expect(data[0].proposal).to.not.be.undefined
         expect(data[0].proposal.pluginAddress).to.eq(BODY_PLUGIN_ADDRESS)
+        expect(data[0].proposal.network).to.eq(NetworksEnum.ethereumSepolia)
+        expect(data[0].proposal.daoAddress).to.eq(DAO_ADDRESS)
         expect(data[0].proposal.title).to.eq('Simple Proposal')
         expect(data[0].proposal.incrementalId).to.eq(0)
       })
