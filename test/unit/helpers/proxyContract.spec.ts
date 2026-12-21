@@ -2,6 +2,7 @@ import ContractHelper from '@helpers/contractHelper'
 import ProxyContractHelper from '@helpers/proxyContract'
 import Logger from '@logger'
 import ProviderModule from '@modules/provider'
+import { SAFE_PROXY_1_0_0_BYTECODE } from '@test/mock/safeProxy'
 import { NetworksEnum } from '@types'
 import { expect } from 'chai'
 import { ethers, getAddress, ZeroAddress } from 'ethers'
@@ -471,6 +472,17 @@ describe('Helpers:ProxyContractHelper', () => {
 
       const result = await ProxyContractHelper.getImplementationAddress('0xProxyAddress', NetworksEnum.ethereumMainnet)
       expect(result).to.equal(getAddress(`0x${implementationAddress}`))
+    })
+
+    it('should return the singleton of a Safe proxy 1.0.0 from storage slot 0', async () => {
+      const singleton = '0xb6029EA3B2c51D09a50B53CA8012FeEB05bDa35A'
+      const getStorageStub = sandbox.stub().resolves(`0x${'0'.repeat(64)}`)
+      getStorageStub.withArgs('0xSafeAddress', '0x0').resolves(ethers.zeroPadValue(singleton, 32))
+      sandbox.stub(ProviderModule, 'getAnyRpcProvider').returns({ getStorage: getStorageStub } as any)
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(SAFE_PROXY_1_0_0_BYTECODE)
+
+      const result = await ProxyContractHelper.getImplementationAddress('0xSafeAddress', NetworksEnum.ethereumMainnet)
+      expect(result).to.equal(singleton)
     })
 
     it('should return the implementation address from fallback view call', async () => {
