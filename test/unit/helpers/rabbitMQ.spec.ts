@@ -196,6 +196,8 @@ describe('Helpers:RabbitMQ', () => {
 
       expect(fakeChannel.nack.calledOnceWith(fakeMsg, false, true)).to.be.true
       expect(RabbitMQHelper.activeJobs.has(`${queueName}-retry-me`)).to.be.false
+      // A requeue has no last attempt to report, so every failure stays an error.
+      expect(loggerErrorStub.calledWith('Error in messageHandler')).to.be.true
     })
 
     it('should schedule bounded retries through an exponentially delayed queue', async () => {
@@ -247,6 +249,13 @@ describe('Helpers:RabbitMQ', () => {
       ).to.be.true
       expect(fakeChannel.ack.calledOnceWith(fakeMsg)).to.be.true
       expect(fakeChannel.nack.notCalled).to.be.true
+      // A failure a later attempt may clear is a warning: an error-level log would reach Sentry on every retry.
+      expect(loggerErrorStub.notCalled).to.be.true
+      const scheduled = loggerWarnStub
+        .getCalls()
+        .find(call => call.args[0] === 'Message handler failed; retry scheduled')
+      expect(scheduled?.args[1]).to.include({ queueName, attempt: 2, delayMs: 200 })
+      expect(scheduled?.args[1].error).to.be.instanceOf(Error).with.property('message', 'temporary failure')
     })
 
     it('should dead-letter a message after the configured retry limit', async () => {
@@ -300,6 +309,11 @@ describe('Helpers:RabbitMQ', () => {
       expect(fakeChannel.nack.notCalled).to.be.true
       expect(loggerErrorStub.calledWith('Message exhausted retry attempts and was moved to the dead-letter queue')).to
         .be.true
+      // The last attempt is the one error reported, carrying the handler's error.
+      expect(loggerErrorStub.calledOnce).to.be.true
+      expect(loggerErrorStub.firstCall.args[1].error)
+        .to.be.instanceOf(Error)
+        .with.property('message', 'still unavailable')
     })
 
     it('should drop and ack the last attempt when no dead-letter queue is set', async () => {
@@ -334,6 +348,11 @@ describe('Helpers:RabbitMQ', () => {
       expect(fakeChannel.ack.calledOnceWith(fakeMsg)).to.be.true
       expect(fakeChannel.nack.notCalled).to.be.true
       expect(loggerErrorStub.calledWith('Message dropped after the last attempt')).to.be.true
+      expect(loggerErrorStub.calledOnce).to.be.true
+      expect(loggerErrorStub.firstCall.args[1]).to.include({ queueName, attempt: 6 })
+      expect(loggerErrorStub.firstCall.args[1].error)
+        .to.be.instanceOf(Error)
+        .with.property('message', 'still unavailable')
     })
 
     it('should nack for redelivery when scheduling the retry itself fails', async () => {
@@ -368,7 +387,11 @@ describe('Helpers:RabbitMQ', () => {
       })
       await utils.wait(20)
 
-      expect(loggerErrorStub.calledWith('Failed to schedule retry or dead-letter message')).to.be.true
+      expect(loggerErrorStub.calledOnceWith('Failed to schedule retry or dead-letter message')).to.be.true
+      // The handler's failure is no longer logged on its own here, so the scheduling error carries it.
+      expect(loggerErrorStub.firstCall.args[1].handlerError)
+        .to.be.instanceOf(Error)
+        .with.property('message', 'temporary failure')
       expect(fakeChannel.nack.calledOnceWith(fakeMsg, false, true)).to.be.true
       expect(fakeChannel.ack.notCalled).to.be.true
       expect(RabbitMQHelper.activeJobs.has(`${queueName}-retry-schedule-broken`)).to.be.false

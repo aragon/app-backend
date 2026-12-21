@@ -99,7 +99,7 @@ describe('AragonDao: index', () => {
       expect(
         processStub.getCalls().find(call => call.args[0] === EnumQueueName.daoTransactions)?.args[2],
       ).to.deep.equal({
-        retry: { maxAttempts: 6, baseDelayMs: 2000, maxDelayMs: 60000 },
+        retry: { maxAttempts: 9, baseDelayMs: 2000, maxDelayMs: 300000 },
       })
       expect(processStub.calledWith(EnumQueueName.daoAssets)).to.be.true
       expect(processStub.calledWith(EnumQueueName.daoMetrics)).to.be.true

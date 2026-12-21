@@ -61,10 +61,11 @@ const AragonDaoService: IService = {
         await DaoTransactions.start({ daoAddress, network, reset, resetExecutions })
       },
       {
+        // About 8.5 min in all: long enough for an explorer to index a new Safe's creation block.
         retry: {
-          maxAttempts: 6,
+          maxAttempts: 9,
           baseDelayMs: 2000,
-          maxDelayMs: 60000,
+          maxDelayMs: 300000,
         },
       },
     )
