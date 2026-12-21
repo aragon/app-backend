@@ -155,10 +155,7 @@ const RabbitMQHelper = {
               }
               channel.ack(msg)
             } catch (handlerErr) {
-              // An error-level log reaches Sentry. With a bounded retry a failure is expected to clear on a later
-              // attempt, so only the last one is reported as an error - dropped or dead-lettered, below - and each
-              // retry it schedules is a warning. A queue without one reports every failure.
-              if (!options.retry) logger.error('Error in messageHandler', llo({ queueName, data, error: handlerErr }))
+              // With a bounded retry only the last attempt reaches Sentry as an error; each retry is a warning.
               if (options.retry) {
                 const previousAttempts = getRetryAttempt(msg.properties.headers)
                 const attempt = previousAttempts + 1
@@ -215,14 +212,17 @@ const RabbitMQHelper = {
                     logger.warn('Failed to nack message after retry scheduling error', llo({ queueName, nackErr }))
                   }
                 }
-              } else if (options.requeueOnError) {
-                await utils.wait(options.retryDelayMs ?? 3000)
-                await RabbitMQHelper.executeWithMutex(() => RabbitMQHelper.activeJobs.delete(uniqueKey))
-                try {
-                  channel.nack(msg, false, true)
-                } catch (nackErr) {
-                  // A closed channel requeues unacknowledged deliveries itself.
-                  logger.warn('Failed to nack message after handler error', llo({ queueName, nackErr }))
+              } else {
+                logger.error('Error in messageHandler', llo({ queueName, data, error: handlerErr }))
+                if (options.requeueOnError) {
+                  await utils.wait(options.retryDelayMs ?? 3000)
+                  await RabbitMQHelper.executeWithMutex(() => RabbitMQHelper.activeJobs.delete(uniqueKey))
+                  try {
+                    channel.nack(msg, false, true)
+                  } catch (nackErr) {
+                    // A closed channel requeues unacknowledged deliveries itself.
+                    logger.warn('Failed to nack message after handler error', llo({ queueName, nackErr }))
+                  }
                 }
               }
             }

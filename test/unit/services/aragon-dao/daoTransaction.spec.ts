@@ -1355,11 +1355,11 @@ describe('AragonDao: registered Safe transfers', () => {
       expect((logger.error as sinon.SinonStub).calledWith('Error start DaoTransactions')).to.be.false
     })
 
-    it('fails the job of a Safe whose creation block lookup threw, so the queue retries it', async () => {
+    it('fails the job of a Safe whose lookup threw, so the queue retries it', async () => {
       await Models.SafeAccount.track(network, safeAddress)
-      ;(ProxyWeb3Provider.fetchContractCreation as sinon.SinonStub).rejects(new Error('explorer down'))
+      sandbox.stub(Models.SafeAccount, 'findTracked').rejects(new Error('database down'))
 
-      await expect(DaoTransactionsService.start(params)).to.be.rejectedWith('explorer down')
+      await expect(DaoTransactionsService.start(params)).to.be.rejectedWith('database down')
 
       expect(crawl.notCalled).to.be.true
     })

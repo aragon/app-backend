@@ -172,8 +172,8 @@ Logs, one line per request:
 
 ## Repair
 
-A first sync can also fail after it was queued, and nothing else retries it: the transfer job logs
-and swallows its errors, a crawler can stop partway, the creation block may not be found, a backfill
+A first sync can also fail after it was queued, and nothing else retries it: a transfer job's retries
+can run out, a crawler can stop partway, the creation block may not be found, a backfill
 can stop past its first page when the budget runs out, a balance read can fail, and the `safe.track` job is
 dropped after its last retry. Each leaves a tracked Safe without one of its three stamps.
 
