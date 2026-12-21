@@ -16,7 +16,7 @@ run-name: Production deploy ${{ github.event.release.tag_name || inputs.tag }}
 
 on:
   release:
-    types: [published]
+    types: [ published ]
   workflow_dispatch:
     inputs:
       tag:
@@ -72,11 +72,11 @@ jobs:
           environment: prod
 
   e2e-notify:
-    needs: [meta, e2e]
+    needs: [ meta, e2e ]
     uses: aragon/github-templates/.github/workflows/notify.yml@v1
     with:
       kind: message
-      message: '🧪 E2E tests triggered for production (non-blocking)'
+      message: "🧪 E2E tests triggered for production (non-blocking)"
       thread-release-tag: ${{ needs.meta.outputs.tag }}
       op-slack-bot-token-path: op://kv_backend2_infra/SLACK_BOT_TOKEN/credential
       op-slack-channel-id-path: op://kv_backend2_infra/SLACK_CHANNEL_ID/credential
@@ -85,7 +85,7 @@ jobs:
 
   # A manual re-deploy of an older tag is not a release completing.
   complete:
-    needs: [meta, deploy-prod]
+    needs: [ meta, deploy-prod ]
     if: github.event_name == 'release'
     uses: aragon/github-templates/.github/workflows/release-complete.yml@v1
     with:

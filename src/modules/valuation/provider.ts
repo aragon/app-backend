@@ -1,11 +1,7 @@
 import type { HexAddress } from '@types'
 
 export type IValuationErrorCode =
-  | 'not-configured'
-  | 'rate-limited'
-  | 'budget-exhausted'
-  | 'unavailable'
-  | 'invalid-response'
+  'not-configured' | 'rate-limited' | 'budget-exhausted' | 'unavailable' | 'invalid-response'
 
 /** A failed provider read, in the vocabulary the endpoint reports per account. `retryAfter` is in seconds. */
 export class ValuationProviderError extends Error {

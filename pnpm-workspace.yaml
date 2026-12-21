@@ -9,7 +9,7 @@ savePrefix: ^
 strictPeerDependencies: true
 peerDependencyRules:
   allowedVersions:
-    '@typegoose/typegoose>mongoose': ^9.12.2 # typegoose 13.5.0 still asks for ~9.9.5, the mongoose advisories need 9.12.2
+    "@typegoose/typegoose>mongoose": ^9.12.2 # typegoose 13.5.0 still asks for ~9.9.5, the mongoose advisories need 9.12.2
 autoInstallPeers: false
 sideEffectsCache: true
 preferFrozenLockfile: true
@@ -21,7 +21,7 @@ engineStrict: true
 
 # pnpm overrides
 overrides:
-  '@pinata/sdk>axios': ^1.22.0 # @pinata/sdk 2.x asks for ^0.21.1 but has run on 1.x under the old axios floor; 3.x is a rewrite on the `pinata` package
+  "@pinata/sdk>axios": ^1.22.0 # @pinata/sdk 2.x asks for ^0.21.1 but has run on 1.x under the old axios floor; 3.x is a rewrite on the `pinata` package
   glob@>=13.0.0 <14.0.6: ^14.0.6
   minimatch@>=7.0.0 <11.0.10: ^11.0.10
   mongodb@>=7.0.0 <7.9.0: ^7.9.0

@@ -11,6 +11,7 @@
       "!!**/src/aragonContracts",
       "!!**/src/artifacts",
       "!!**/docs",
+      "!!CHANGELOG.md",
       "!!*.js",
       "!!*.sh"
     ]
