@@ -3,7 +3,7 @@ name: API Monitoring
 on:
   schedule:
     # - cron: '0 * * * *' # Run performance tests every hour
-    - cron: '*/15 * * * *' # Runs every 15 mins
+    - cron: "*/15 * * * *" # Runs every 15 mins
   workflow_dispatch:
 
 permissions:
@@ -16,12 +16,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - host: 'https://stg.backend.aragon.in'
-            env_name: 'App Backend Staging'
-          - host: 'https://backend.aragon.in'
-            env_name: 'App Backend Production'
-          - host: 'https://dev.backend.aragon.in'
-            env_name: 'App Backend Development'
+          - host: "https://stg.backend.aragon.in"
+            env_name: "App Backend Staging"
+          - host: "https://backend.aragon.in"
+            env_name: "App Backend Production"
+          - host: "https://dev.backend.aragon.in"
+            env_name: "App Backend Development"
       fail-fast: false
 
     name: Test ${{ matrix.env_name }} (${{ matrix.host }})

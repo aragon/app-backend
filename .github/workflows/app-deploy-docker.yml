@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Target deployment server'
+        description: "Target deployment server"
         required: true
         type: choice
         options:

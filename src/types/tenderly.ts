@@ -104,8 +104,7 @@ export type ITenderlyRequest<K extends keyof ITenderlyRequestMap = keyof ITender
 }[K]
 
 export type ISimulationQueueResponse =
-  | ITenderlyResult<keyof ITenderlyRequestMap>
-  | { error: string; errorKey: ErrorKeyEnum; status?: number }
+  ITenderlyResult<keyof ITenderlyRequestMap> | { error: string; errorKey: ErrorKeyEnum; status?: number }
 
 export interface TenderlySimulationSimulationItem {
   network_id: string

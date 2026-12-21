@@ -4,14 +4,14 @@ services:
     entrypoint: anvil
     command: --fork-url ${ETH_RPC_URL:-https://eth.llamarpc.com} --host 0.0.0.0 --block-time 1
     ports:
-      - '8545:8545'
+      - "8545:8545"
 
   rabbitmq:
     image: rabbitmq:3.13-management
     container_name: rabbitmq
     ports:
-      - '5672:5672'
-      - '15672:15672'
+      - "5672:5672"
+      - "15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: user
       RABBITMQ_DEFAULT_PASS: password
@@ -20,9 +20,9 @@ services:
     image: mongo:7.0
     container_name: mongo1
     hostname: mongo1
-    command: ['mongod', '--replSet', 'rs0', '--bind_ip_all', '--port', '27017']
+    command: [ "mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017" ]
     ports:
-      - '27017:27017'
+      - "27017:27017"
     volumes:
       - mongo1_int_data:/data/db
 
@@ -30,9 +30,9 @@ services:
     image: mongo:7.0
     container_name: mongo2
     hostname: mongo2
-    command: ['mongod', '--replSet', 'rs0', '--bind_ip_all', '--port', '27018']
+    command: [ "mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27018" ]
     ports:
-      - '27018:27018'
+      - "27018:27018"
     volumes:
       - mongo2_int_data:/data/db
 
@@ -40,9 +40,9 @@ services:
     image: mongo:7.0
     container_name: mongo3
     hostname: mongo3
-    command: ['mongod', '--replSet', 'rs0', '--bind_ip_all', '--port', '27019']
+    command: [ "mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27019" ]
     ports:
-      - '27019:27019'
+      - "27019:27019"
     volumes:
       - mongo3_int_data:/data/db
 

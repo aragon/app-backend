@@ -23,16 +23,16 @@ run-name: "${{ github.event_name == 'pull_request' && format('Release PR #{0} �
 
 on:
   schedule:
-    - cron: '37 14 * * 1'
+    - cron: "37 14 * * 1"
   workflow_dispatch:
     inputs:
       base_commit:
-        description: 'Commit/branch to start the release from (default: the branch this workflow is run on)'
+        description: "Commit/branch to start the release from (default: the branch this workflow is run on)"
         required: false
         type: string
   pull_request:
-    types: [opened, synchronize, reopened, closed]
-    branches: [main]
+    types: [ opened, synchronize, reopened, closed ]
+    branches: [ main ]
 
 permissions:
   contents: write
@@ -123,7 +123,7 @@ jobs:
           fi
 
   start:
-    needs: [gate, context]
+    needs: [ gate, context ]
     if: >
       !cancelled() && needs.context.result == 'success'
       && (github.event_name == 'workflow_dispatch'
@@ -300,7 +300,7 @@ jobs:
   # Waits for regen-changelog: when it pushes, the push starts the run that deploys and
   # supersedes this one, so deploying here would only build and get cancelled at the gate.
   deploy-staging:
-    needs: [context, regen-changelog]
+    needs: [ context, regen-changelog ]
     if: >
       !cancelled() && needs.context.result == 'success'
       && needs.regen-changelog.outputs.pushed != 'true'
@@ -335,7 +335,7 @@ jobs:
     uses: aragon/github-templates/.github/workflows/notify.yml@v1
     with:
       kind: message
-      message: '🧪 E2E tests triggered for staging (non-blocking)'
+      message: "🧪 E2E tests triggered for staging (non-blocking)"
       thread-pr-number: ${{ github.event.pull_request.number }}
       op-slack-bot-token-path: op://kv_backend2_infra/SLACK_BOT_TOKEN/credential
       op-slack-channel-id-path: op://kv_backend2_infra/SLACK_CHANNEL_ID/credential

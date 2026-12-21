@@ -15,8 +15,8 @@ run-name: Cherry-pick hotfix into the open release/* branch
 
 on:
   pull_request:
-    types: [closed]
-    branches: [main]
+    types: [ closed ]
+    branches: [ main ]
 
 permissions:
   contents: write

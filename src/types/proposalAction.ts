@@ -94,11 +94,7 @@ export interface IVoteSettingsMeta {
 }
 
 export type IActionMetadata =
-  | ITransfacerActionMeta
-  | IMintActionMeta
-  | IAddMembersActionMeta
-  | IMultiSigSettingsMeta
-  | IVoteSettingsMeta
+  ITransfacerActionMeta | IMintActionMeta | IAddMembersActionMeta | IMultiSigSettingsMeta | IVoteSettingsMeta
 
 /**
  * ODS Proposal Action Type

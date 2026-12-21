@@ -298,8 +298,4 @@ export interface ISafeReadError {
 }
 
 export type ISafeReadResult =
-  | ISafeInfoResponse
-  | ISafeQueueResponse
-  | ISafeNextNonceResponse
-  | { synced: true }
-  | ISafeReadError
+  ISafeInfoResponse | ISafeQueueResponse | ISafeNextNonceResponse | { synced: true } | ISafeReadError

@@ -40,12 +40,12 @@ on:
         description: Release version to show in notifications (optional, e.g. 1.5.0)
         required: false
         type: string
-        default: ''
+        default: ""
       slack-thread-ts:
         description: Slack thread ts to post deploy updates under (optional)
         required: false
         type: string
-        default: ''
+        default: ""
       slack-thread-pr-number:
         description: PR whose body carries the slack_ts marker (0 = none; a number, like notify.yml's input it feeds)
         required: false
@@ -55,7 +55,7 @@ on:
         description: GitHub Release (tag) whose body carries the slack_ts marker (optional)
         required: false
         type: string
-        default: ''
+        default: ""
     outputs:
       gate-ts:
         description: ts of the approval-gate Slack message (empty when not gated)
@@ -65,9 +65,9 @@ on:
         value: ${{ jobs.notify-start.outputs.ts }}
 
 env:
-  DEPLOYMENT_USER: 'deploy'
-  DEPLOYMENT_PATH: 'app-backend-deploy'
-  ARCHIVE_NAME: 'deploy.tar.gz'
+  DEPLOYMENT_USER: "deploy"
+  DEPLOYMENT_PATH: "app-backend-deploy"
+  ARCHIVE_NAME: "deploy.tar.gz"
 
 jobs:
   notify-start:
@@ -281,7 +281,7 @@ jobs:
 
   # Staging success → review & merge; production success → done; any failure → re-run / fix.
   notify-result:
-    needs: [notify-start, deploy]
+    needs: [ notify-start, deploy ]
     if: always() && (inputs.environment == 'staging' || inputs.environment == 'production')
     uses: aragon/github-templates/.github/workflows/notify.yml@v1
     with:

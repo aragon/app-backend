@@ -2,13 +2,13 @@ name: Sandbox Rebuild
 
 on:
   push:
-    branches: [development]
+    branches: [ development ]
   pull_request_target:
-    types: [labeled, unlabeled, synchronize, reopened, closed]
+    types: [ labeled, unlabeled, synchronize, reopened, closed ]
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build and report only, push nothing'
+        description: "Build and report only, push nothing"
         type: boolean
         default: true
 
