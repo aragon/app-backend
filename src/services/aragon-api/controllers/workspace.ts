@@ -6,6 +6,7 @@ import ModelUtils from '@models/utils/models'
 import SafeReadRequestModule from '@modules/safe/safeReadRequest'
 import SafeRegistrationModule from '@modules/safe/safeRegistration'
 import SafeTransactionsModule from '@modules/safe/safeTransactions'
+import ValuationModule from '@modules/valuation'
 import WorkspaceAccountScope from '@modules/workspace/accountScope'
 import WorkspaceAccounts from '@modules/workspace/accounts'
 import WorkspaceGovernances from '@modules/workspace/governances'
@@ -103,6 +104,16 @@ const WorkspaceController = {
       address: address as HexAddress,
     }))
     return { data: await SafeRegistrationModule.ensure(accounts, caller) }
+  },
+
+  /**
+   * Total value of the wallet behind each account, for accounts the backend may not index. Only DAOs and Safes are
+   * valued, so the accounts are resolved first, as `getAccounts` resolves them. `caller` is who asked: its provider
+   * calls count against its hourly limit, as `ClientIpHelper.callerKey` gives it.
+   */
+  async getValuations({ accounts }: { accounts: IWorkspaceAccountRef[] }, caller: string) {
+    const resolved = (await WorkspaceController.getAccounts({ accounts })).data
+    return { data: await ValuationModule.resolve(resolved, caller) }
   },
 
   async getGovernances({ accounts: rawAccounts }: { accounts: IWorkspaceAccountRef[] }) {

@@ -53,6 +53,11 @@ const PluginDetector = {
     return keccak256(Buffer.from(functionSignature)).slice(0, 10)
   },
 
+  /** Whether `code` is a Safe proxy: 1.1.1 and later expose `masterCopy()`, 1.0.0 is matched by its code. */
+  isSafeProxy(code: string): boolean {
+    return code.includes(SAFE_MASTER_COPY_SELECTOR) || code.startsWith(ProxyContractHelper.SAFE_PROXY_1_0_0_CODE)
+  },
+
   async detectPluginType(address: string, network: NetworksEnum): Promise<IPluginInfo> {
     if (address === ZeroAddress) {
       return {
@@ -142,8 +147,7 @@ const PluginDetector = {
         return VotingBodyBrandIdentity.EOA
       }
 
-      const signature = PluginDetector._generateFunctionHash(PluginDetector.SAFE_WALLET)
-      if (code.includes(signature.replace('0x', ''))) {
+      if (PluginDetector.isSafeProxy(code)) {
         return VotingBodyBrandIdentity.SAFE
       }
 
@@ -153,5 +157,7 @@ const PluginDetector = {
     }
   },
 }
+
+const SAFE_MASTER_COPY_SELECTOR = PluginDetector._generateFunctionHash(PluginDetector.SAFE_WALLET).slice(2)
 
 export default PluginDetector

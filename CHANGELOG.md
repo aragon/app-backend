@@ -1,3 +1,14 @@
+## [0.48.0](https://github.com/aragon/app-backend/compare/v0.47.2...v0.48.0) (2026-12-21)
+
+### Features
+
+* **APP-1580:** Implement accounts valuation API returning TVL ([#1742](https://github.com/aragon/app-backend/issues/1742)) ([0e5a45e](https://github.com/aragon/app-backend/commit/0e5a45e41d221b9b9fc7169551356b2d0b513300))
+
+### Bug Fixes
+
+* **APP-1619:** Retry transfer crawl until a new Safe's creation block is indexed ([#1748](https://github.com/aragon/app-backend/issues/1748)) ([402cf11](https://github.com/aragon/app-backend/commit/402cf11bbe12d2e11c47431a06264bca7bd99bbb))
+* Recognise Safes behind a proxy 1.0.0 ([#1749](https://github.com/aragon/app-backend/issues/1749)) ([a37cc17](https://github.com/aragon/app-backend/commit/a37cc178ca91cd6f5f6d059698b380b1947d8db8))
+* return the proposal's network and DAO address with votes ([#1747](https://github.com/aragon/app-backend/issues/1747)) ([b2a5de3](https://github.com/aragon/app-backend/commit/b2a5de3eabd62c27b990547ffc37380c89d69679))
 ## [0.47.2](https://github.com/aragon/app-backend/compare/v0.47.1...v0.47.2) (2026-12-14)
 
 ### Bug Fixes

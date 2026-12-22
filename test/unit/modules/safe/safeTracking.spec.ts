@@ -10,7 +10,7 @@ import RabbitMQ from '@modules/rabbitMQ'
 import SafeBodyMembersModule from '@modules/safe/safeBodyMembers'
 import SafeChainReaderModule from '@modules/safe/safeChainReader'
 import SafeDaoAssociationsModule from '@modules/safe/safeDaoAssociations'
-import SafeTrackingModule from '@modules/safe/safeTracking'
+import SafeTrackingModule, { SafeCreationBlockError } from '@modules/safe/safeTracking'
 import {
   EnumQueueName,
   IPluginInterfaceType,
@@ -352,11 +352,11 @@ describe('Module: SafeTracking', () => {
     })
 
     for (const blockNumber of [0, '0', null, undefined]) {
-      it(`leaves the block unset when the explorer returns ${JSON.stringify(blockNumber)}`, async () => {
+      it(`throws and leaves the block unset when the explorer returns ${JSON.stringify(blockNumber)}`, async () => {
         await Models.SafeAccount.track(NETWORK, SAFE)
         sandbox.stub(ProxyWeb3Provider, 'fetchContractCreation').resolves({ blockNumber } as any)
 
-        expect(await SafeTrackingModule.holder(NETWORK, SAFE)).to.be.null
+        await expect(SafeTrackingModule.holder(NETWORK, SAFE)).to.be.rejectedWith(SafeCreationBlockError)
 
         expect((await Models.SafeAccount.findTracked(NETWORK, SAFE))?.blockNumber).to.be.null
         expect(await Models.ConfigIndexer.countDocuments()).to.equal(0)
@@ -369,7 +369,7 @@ describe('Module: SafeTracking', () => {
       creation.onFirstCall().resolves({ blockNumber: 0 } as any)
       creation.onSecondCall().resolves({ blockNumber: 234 } as any)
 
-      expect(await SafeTrackingModule.holder(NETWORK, SAFE)).to.be.null
+      await expect(SafeTrackingModule.holder(NETWORK, SAFE)).to.be.rejectedWith(SafeCreationBlockError)
       expect((await SafeTrackingModule.holder(NETWORK, SAFE))?.blockNumber).to.equal(234)
 
       expect(creation.callCount).to.equal(2)

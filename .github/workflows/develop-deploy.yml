@@ -7,7 +7,7 @@ run-name: DEV deploy ${{ github.ref_name }}
 
 on:
   push:
-    branches: [development]
+    branches: [ development ]
   workflow_dispatch:
 
 permissions:

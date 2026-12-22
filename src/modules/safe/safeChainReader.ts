@@ -11,6 +11,7 @@
 
 import { Safe } from '@artifacts/Safe'
 import ContractHelper from '@helpers/contractHelper'
+import PluginDetector from '@helpers/pluginDetector'
 import { retryRequest } from '@helpers/retryRequest'
 import logger from '@logger'
 import BottleneckModule from '@modules/bottleneck'
@@ -35,20 +36,33 @@ const MODULE_SENTINEL = '0x0000000000000000000000000000000000000001'
 // ponytail: one page of modules. Reading further pages is a loop away if a Safe ever enables >100.
 const MODULE_PAGE_SIZE = 100
 
-/** Every shipped Safe proxy exposes `masterCopy()`; its selector in the bytecode is the first sign of a Safe. */
-const SAFE_MASTER_COPY_SELECTOR = id('masterCopy()').slice(2, 10)
-
 async function readWithNodeLimiter<T>(network: NetworksEnum, read: () => Promise<T>): Promise<T> {
   return retryRequest(async () => BottleneckModule.getNodeLimiter(network).schedule(read))
+}
+
+/**
+ * The enabled modules. Singleton 1.0.0 has no `getModulesPaginated`, so its `getModules()` is read.
+ * Later versions cap `getModules()` at 10 modules (1.4 drops it), so they read the paginated list.
+ */
+async function readModules(network: NetworksEnum, safe: Contract, version: string): Promise<string[]> {
+  if (version === '1.0.0') {
+    return readWithNodeLimiter(network, async () => safe.getModules() as Promise<string[]>)
+  }
+
+  const [enabled] = await readWithNodeLimiter(
+    network,
+    async () => safe.getModulesPaginated(MODULE_SENTINEL, MODULE_PAGE_SIZE) as Promise<[string[], string]>,
+  )
+  return enabled
 }
 
 const SafeChainReaderModule = {
   async isSafe(network: NetworksEnum, address: string): Promise<boolean> {
     // Not detectAddressType: it reads a failed RPC call as OTHER, which would skip the Safe without a log.
     const code = await ContractHelper.getBytecode(address, network)
-    if (!code?.includes(SAFE_MASTER_COPY_SELECTOR)) return false
+    if (!code || !PluginDetector.isSafeProxy(code)) return false
 
-    // The selector can sit in any bytecode; a Safe also answers getOwners. A node failure throws into the caller's catch.
+    // Proxy code proves no singleton; a Safe also answers getOwners. A node failure throws into the caller's catch.
     const owners = await SafeChainReaderModule.readOwners(network, address)
     return !!owners?.length
   },
@@ -140,15 +154,13 @@ const SafeChainReaderModule = {
 
       const provider = ProviderModule.getAnyRpcProvider(network)
       const safe = new Contract(address, Safe.abi, provider)
+      const versionRead = readWithNodeLimiter(network, async () => String(await safe.VERSION()))
       const [owners, threshold, nonce, version, modules, guard] = await Promise.all([
         readWithNodeLimiter(network, async () => safe.getOwners() as Promise<string[]>),
         readWithNodeLimiter(network, async () => safe.getThreshold() as Promise<bigint>),
         readWithNodeLimiter(network, async () => safe.nonce() as Promise<bigint>),
-        readWithNodeLimiter(network, async () => safe.VERSION() as Promise<string>),
-        readWithNodeLimiter(
-          network,
-          async () => safe.getModulesPaginated(MODULE_SENTINEL, MODULE_PAGE_SIZE) as Promise<[string[], string]>,
-        ).then(([enabled]) => enabled),
+        versionRead,
+        versionRead.then(async version => readModules(network, safe, version)),
         readWithNodeLimiter(network, () => provider.getStorage(address, SAFE_GUARD_STORAGE_SLOT)),
       ])
 
@@ -167,7 +179,7 @@ const SafeChainReaderModule = {
         address: getAddress(address),
         owners: owners.map(owner => getAddress(owner)),
         threshold: thresholdNumber,
-        version: String(version),
+        version,
         nonce: BigInt(nonce).toString(),
         modules: modules.map(module => getAddress(module)),
         guard: guardAddress === ZeroAddress ? null : guardAddress,

@@ -49,6 +49,13 @@ export const Safe = {
       stateMutability: 'view',
       type: 'function',
     },
+    {
+      inputs: [],
+      name: 'getModules',
+      outputs: [{ internalType: 'address[]', name: '', type: 'address[]' }],
+      stateMutability: 'view',
+      type: 'function',
+    },
   ],
 }
 

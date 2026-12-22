@@ -12,13 +12,13 @@ version via **semantic-release** (dry-run, log-parsed), changelog via **conventi
 
 ## Branch model
 
-| Branch | Role | Merge method |
-|---|---|---|
-| `development` | default branch; integration of feature work | **squash** feature PRs |
-| `main` | release line; every merge is a release/hotfix | **merge commit** (preserves dev↔main lineage & tag reachability) |
-| `release/x.y.z` | cut from `development` by the release start | merge-commit into `main` |
-| `hotfix/x.y.z` | cut from `main` by Hotfix — Start | merge-commit into `main` |
-| back-merge PR `main → development` | keeps `development` in sync after every release/hotfix | **merge** (never squash) |
+| Branch                             | Role                                                   | Merge method                                                     |
+| ---------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------- |
+| `development`                      | default branch; integration of feature work            | **squash** feature PRs                                           |
+| `main`                             | release line; every merge is a release/hotfix          | **merge commit** (preserves dev↔main lineage & tag reachability) |
+| `release/x.y.z`                    | cut from `development` by the release start            | merge-commit into `main`                                         |
+| `hotfix/x.y.z`                     | cut from `main` by Hotfix — Start                      | merge-commit into `main`                                         |
+| back-merge PR `main → development` | keeps `development` in sync after every release/hotfix | **merge** (never squash)                                         |
 
 ⚠️ Do **not** squash-merge into `main` — squashing breaks tag reachability and the
 next release start would mis-compute the version. The back-merge PR into
@@ -27,11 +27,11 @@ release tags). Per-branch `allowed_merge_methods` rulesets can enforce this.
 
 ## The three gates
 
-| Gate | Where | Mechanism |
-|---|---|---|
-| **Approve #1** | `release.yml` deploy-staging → **staging** | `staging` Environment "Required reviewers" pauses the deploy |
-| **Approve #2** | merge the release PR into `main` | PR review + **CODEOWNERS** (`* @aragon/app-team`) |
-| **CI Gate** | `app-production.yml` deploy → **production** | `production` Environment "Required reviewers" pauses the deploy |
+| Gate           | Where                                        | Mechanism                                                       |
+| -------------- | -------------------------------------------- | --------------------------------------------------------------- |
+| **Approve #1** | `release.yml` deploy-staging → **staging**   | `staging` Environment "Required reviewers" pauses the deploy    |
+| **Approve #2** | merge the release PR into `main`             | PR review + **CODEOWNERS** (`* @aragon/app-team`)               |
+| **CI Gate**    | `app-production.yml` deploy → **production** | `production` Environment "Required reviewers" pauses the deploy |
 
 A gate is the `environment:` key on `deploy-reusable.yml`'s deploy job **plus** the
 Required-reviewers rule on that GitHub Environment (repo Settings → Environments —
@@ -64,11 +64,13 @@ earlier release cannot make the automation rewrite that release's Slack message.
 fails, the thread gets a ❌ message with the link to the run.
 
 ### 1. Release start (`release.yml`) — scheduled or manual
+
 Runs automatically every Monday at **14:37 UTC** (auto release); the scheduled run bases
 off `development` and green-skips when a release PR or the back-merge PR (main →
 development) is still open, or there are no releasable commits since the last tag. To
 start one manually, dispatch **Release** **on `development`** (Actions → "Release" → Run
 workflow → branch `development`; leave `base_commit` empty). It:
+
 - computes the next version (`semantic-release --dry-run`, log-parsed) with a
   **stale-lineage guard** (fails if the computed version ≤ the latest tag — that means
   `development` needs a back-merge first);
@@ -79,7 +81,9 @@ workflow → branch `development`; leave `base_commit` empty). It:
 - **Guard:** only one open `release/*` PR at a time.
 
 ### 2. Release PR (`release.yml`) — on PR sync into `main`
+
 On `release/*` / `hotfix/*` PRs into `main`:
+
 - the fast checks (lint, format, unit + coverage) and the staging deploy run in
   **parallel** — the deploy is gated by Approve #1, not by the checks; merge is
   where test results gate (Approve #2);
@@ -104,15 +108,18 @@ On `release/*` / `hotfix/*` PRs into `main`:
   commit subjects are still dropped by the generator.
 
 ### 3. Merge the PR into `main` = Approve #2
+
 Review + CODEOWNERS approval, then **merge commit** (not squash). This fires
 finalize, back-merge, and (if a hotfix) cherry-pick.
 
 ### 4. Release finalize (`release.yml`) — on PR close (merged) into `main`
+
 Reads the version from `package.json`, extracts the CHANGELOG section, creates the
 tag **`vX.Y.Z`** + a published GitHub Release (carrying the Slack ts). The publish
 triggers the production deploy.
 
 ### 5. Production deploy (`app-production.yml`) — on Release `published`
+
 Deploys the tag to **production** → **CI Gate** (production Environment pauses it;
 the thread gets the "waiting for approval" ping). After approval: deploy result,
 non-blocking E2E (prod) + Slack note, then the head message flips to **Completed** and
@@ -120,18 +127,22 @@ the Linear release is marked complete. Also dispatchable manually with a tag
 (re-deploy / rollback target), which goes through the same gate without closing a release.
 
 ### 6. Back-merge (`release-backmerge.yml`) — on PR close (merged) into `main`
+
 Opens an **idempotent** PR `main → development` so whatever shipped flows back to
 `development` immediately. Decoupled from tagging — a finalize failure can't block
 it. Merge it (merge method) to keep `development` in sync. "No commits / already
 exists" is a no-op.
 
 ### 7. Hotfix — Start (`hotfix-start.yml`) — manual
+
 Branches `hotfix/x.y.z` from **`main`** (TARGET_BRANCH), bumps the patch version,
 opens the PR → `main`, posts Slack instructions. Push the fix to the branch; CI
 re-runs on sync (same gates as a release). Merging → finalize → production.
+
 - **Guard:** only one open `hotfix/*` at a time.
 
 ### 8. Cherry-pick hotfix into an open release (`release-hotfix-cherrypick.yml`)
+
 When a `hotfix/*` PR merges into `main` **and** a `release/*` PR is still open, the
 release branch (cut earlier) is missing the fix. This ports **only the fix commits**
 (NOT the `chore(release)` bump, NOT all of `development`) onto a `sync/…` branch off
@@ -140,23 +151,28 @@ version. On conflict it commits the conflicted state and opens a **DRAFT** PR
 flagged "resolve manually".
 
 ### 9. Rollback (`rollback.yml`) — manual
+
 Redeploys a previous tag to **production** (build-on-server rebuild; there is no
 image registry). Behind the CI Gate. ⚠️ **Code only** — DB migrations are
 forward-only and are **not** reverted; for migration-bearing releases, fix forward
 (hotfix) instead.
 
 ### 10. Release cancel (`release.yml`) — on PR close
+
 On any close of a `release/*` / `hotfix/*` PR the PR's `release.yml` run still waiting
 on the Approve #1 gate is cancelled (the gate is moot once the PR is gone). Closed
 without merging, in addition: the thread hears it was abandoned, the head message flips
 to **Cancelled** and the Linear release is canceled.
 
 ### 11. Develop → DEV deploy (`develop-deploy.yml`) — on push to `development`
+
 Auto-deploys `development` to the DEV environment on every push (and on manual
 `workflow_dispatch`). No gating — DEV is the continuous-integration environment.
 
 ### Manual / out-of-cycle deploys (outside the release flow)
+
 For ad-hoc / emergency deploys that don't go through a release:
+
 - **Any env** — dispatch `app-deploy-docker.yml` (build-on-server deploy): pick the
   target with the `environment` input (sandbox / development / staging / production) and
   it builds the branch it is **dispatched from** (`github.ref_name`). Run it from the

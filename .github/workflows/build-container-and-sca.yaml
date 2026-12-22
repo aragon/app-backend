@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - 'develop'
-      - 'main'
-      - 'DOPS-*'
+      - "develop"
+      - "main"
+      - "DOPS-*"
     paths-ignore:
-      - '.gitignore'
+      - ".gitignore"
       #- '.github/**'
 
 jobs:
@@ -95,7 +95,7 @@ jobs:
 
   scan-vulns-repo:
     runs-on: ubuntu-latest
-    needs: [build]
+    needs: [ build ]
     permissions:
       contents: read
       packages: read
@@ -114,7 +114,7 @@ jobs:
           scanners: vuln,secret,config
           scan-ref: .
           format: template
-          template: '@/contrib/html.tpl'
+          template: "@/contrib/html.tpl"
           output: trivy-results-repo-${{ needs.build.outputs.GIT_HASH_SHORT }}.html
         env:
           TRIVY_USERNAME: ${{ github.repository_owner }}
@@ -127,7 +127,7 @@ jobs:
           scanners: vuln,secret,config
           image-ref: ghcr.io/${{ github.repository }}:${{ needs.build.outputs.CONTAINER_TAG }}
           format: template
-          template: '@/contrib/junit.tpl'
+          template: "@/contrib/junit.tpl"
           output: trivy-results-repo-${{ needs.build.outputs.GIT_HASH_SHORT }}.junit
 
       - name: Vuln scan in Repo (json)
@@ -142,7 +142,7 @@ jobs:
       - name: Setup Python before transforming Trivy report to SonarQube
         uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
+          python-version: "3.10"
 
       - name: Setup Trivy and Plugin before transforming Trivy report to SonarQube
         run: |
@@ -168,7 +168,7 @@ jobs:
         if: always()
         with:
           files: trivy-results-repo-${{ needs.build.outputs.GIT_HASH_SHORT }}.junit
-          check_name: 'List of vulns in Repo'
+          check_name: "List of vulns in Repo"
           comment_mode: always
           job_summary: true
           compare_to_earlier_commit: true
@@ -178,7 +178,7 @@ jobs:
 
   scan-vulns-docker-tarball:
     runs-on: ubuntu-latest
-    needs: [build]
+    needs: [ build ]
     permissions:
       contents: read
       packages: read
@@ -224,7 +224,7 @@ jobs:
           scanners: vuln,secret
           input: _tmp/_tar/
           format: template
-          template: '@/contrib/html.tpl'
+          template: "@/contrib/html.tpl"
           output: trivy-results-docker-${{ needs.build.outputs.GIT_HASH_SHORT }}.html
         env:
           TRIVY_USERNAME: ${{ github.repository_owner }}
@@ -237,7 +237,7 @@ jobs:
           scanners: vuln,secret
           input: _tmp/_tar/
           format: template
-          template: '@/contrib/junit.tpl'
+          template: "@/contrib/junit.tpl"
           output: trivy-results-docker-${{ needs.build.outputs.GIT_HASH_SHORT }}.junit
         env:
           TRIVY_USERNAME: ${{ github.repository_owner }}
@@ -256,7 +256,7 @@ jobs:
         if: always()
         with:
           files: trivy-results-docker-${{ needs.build.outputs.GIT_HASH_SHORT }}.junit
-          check_name: 'List of vulns in Docker'
+          check_name: "List of vulns in Docker"
           comment_mode: always
           job_summary: true
           compare_to_earlier_commit: true
@@ -266,7 +266,7 @@ jobs:
 
   push-docker-tarball:
     runs-on: ubuntu-latest
-    needs: [build, scan-vulns-repo, scan-vulns-docker-tarball]
+    needs: [ build, scan-vulns-repo, scan-vulns-docker-tarball ]
     permissions:
       contents: read
       packages: read

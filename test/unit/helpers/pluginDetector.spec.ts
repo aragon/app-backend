@@ -2,6 +2,7 @@ import ContractHelper from '@helpers/contractHelper'
 import PluginDetector from '@helpers/pluginDetector'
 import ProxyContractHelper from '@helpers/proxyContract'
 import Logger from '@logger'
+import { SAFE_PROXY_1_0_0_BYTECODE } from '@test/mock/safeProxy'
 import { IPluginInterfaceType, NetworksEnum, VotingBodyBrandIdentity } from '@types'
 import { expect } from 'chai'
 import { ZeroAddress } from 'ethers'
@@ -257,6 +258,20 @@ describe('Helper: PluginDetector', () => {
 
       const result = await PluginDetector.detectAddressType('0xSafeAddress', NetworksEnum.ethereumMainnet)
       expect(result).to.equal(VotingBodyBrandIdentity.SAFE)
+    })
+
+    it('should return SAFE for a Safe proxy 1.0.0', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(SAFE_PROXY_1_0_0_BYTECODE)
+
+      const result = await PluginDetector.detectAddressType('0xSafeAddress', NetworksEnum.ethereumMainnet)
+      expect(result).to.equal(VotingBodyBrandIdentity.SAFE)
+    })
+
+    it('should return OTHER when the Safe proxy 1.0.0 code is not at the start', async () => {
+      sandbox.stub(ContractHelper, 'getBytecode').resolves(`0x6000${SAFE_PROXY_1_0_0_BYTECODE.slice(2)}`)
+
+      const result = await PluginDetector.detectAddressType('0xContractAddress', NetworksEnum.ethereumMainnet)
+      expect(result).to.equal(VotingBodyBrandIdentity.OTHER)
     })
 
     it('should return OTHER for contract that is not a Safe wallet', async () => {

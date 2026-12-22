@@ -600,6 +600,37 @@ const getConfigObject = (sourceConfig: Record<string, any>): IConfig => {
       URI: utils.configParser(sourceConfig, 'string', 'FOUR_BYTE_URI', 'https://www.4byte.directory/api/v1'),
     },
 
+    /**
+     * Wallet valuation ("TVL") for accounts that are not indexed yet, e.g. the Safes suggested to a wallet. The
+     * provider hides behind `ValuationModule` and is picked by `PROVIDER`, so swapping it is a config change plus one
+     * provider file. DeBank Cloud is the provider in use (up to 100 requests per second on the Pro plan).
+     *
+     * The endpoint is public and every cache miss costs one provider call: the cache protects the quota in the
+     * steady state, the hourly budgets (global and per caller) cap a burst of new addresses.
+     */
+    VALUATION: {
+      DEBANK_API_KEY: utils.configParser(sourceConfig, 'string', 'DEBANK_API_KEY', null),
+      DEBANK_BASE_URI: utils.configParser(sourceConfig, 'string', 'DEBANK_BASE_URI', 'https://pro-openapi.debank.com'),
+      TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TIMEOUT', 10000),
+      // Overall deadline of one request, kept under the API socket timeout (30 s) so a slow provider yields a partial answer.
+      TOTAL_TIMEOUT: utils.configParser(sourceConfig, 'number', 'VALUATION_TOTAL_TIMEOUT', 20000),
+      MAX_CONCURRENT: utils.configParser(sourceConfig, 'number', 'VALUATION_MAX_CONCURRENT', 10),
+      // 50 ms is at most 20 requests per second, far under the 100 of the DeBank Pro plan.
+      MIN_TIME: utils.configParser(sourceConfig, 'number', 'VALUATION_MIN_TIME', 50),
+      HIGH_WATER: utils.configParser(sourceConfig, 'number', 'VALUATION_HIGH_WATER', 100),
+      // A value only has to show that an account is in use, so it can be a day old. A DeBank `total_balance` call costs
+      // 30 units, so one address costs at most 30 units a day. The prepaid units are the hard ceiling on spend.
+      CACHE_TTL: utils.configParser(sourceConfig, 'number', 'VALUATION_CACHE_TTL', 1000 * 60 * 60 * 24),
+      STALE_WINDOW: utils.configParser(sourceConfig, 'number', 'VALUATION_STALE_WINDOW', 1000 * 60 * 60 * 24 * 7),
+      BUDGET_GLOBAL_PER_HOUR: utils.configParser(sourceConfig, 'number', 'VALUATION_BUDGET_GLOBAL_PER_HOUR', 500),
+      BUDGET_PER_CALLER_PER_HOUR: utils.configParser(
+        sourceConfig,
+        'number',
+        'VALUATION_BUDGET_PER_CALLER_PER_HOUR',
+        100,
+      ),
+    },
+
     PINATA: {
       JWT: utils.configParser(sourceConfig, 'string', 'PINATA_JWT', null),
       GATEWAY_URI: utils.configParser(

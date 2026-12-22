@@ -36,7 +36,6 @@ import { mapLimit } from 'async'
 
 const llo = logger.logMeta.bind(null, { service: 'module:SafeRegistration' })
 
-const HOUR_MS = 60 * 60 * 1000
 /** Safe checks in flight per request. Each is a gateway round trip with chain reads behind it. */
 const CHECK_CONCURRENCY = 4
 
@@ -257,7 +256,7 @@ const SafeRegistrationModule = {
     return {
       ...account,
       status: ISafeRegistrationStatus.deferred,
-      retryAfter: Math.ceil((HOUR_MS - (now % HOUR_MS)) / 1000),
+      retryAfter: Models.SafeCache.secondsToNextHour(now),
     }
   },
 

@@ -155,7 +155,7 @@ const RabbitMQHelper = {
               }
               channel.ack(msg)
             } catch (handlerErr) {
-              logger.error('Error in messageHandler', llo({ queueName, data, error: handlerErr }))
+              // With a bounded retry only the last attempt reaches Sentry as an error; each retry is a warning.
               if (options.retry) {
                 const previousAttempts = getRetryAttempt(msg.properties.headers)
                 const attempt = previousAttempts + 1
@@ -203,7 +203,7 @@ const RabbitMQHelper = {
                 } catch (retryErr) {
                   logger.error(
                     'Failed to schedule retry or dead-letter message',
-                    llo({ queueName, data, error: retryErr }),
+                    llo({ queueName, data, error: retryErr, handlerError: handlerErr }),
                   )
                   await RabbitMQHelper.executeWithMutex(() => RabbitMQHelper.activeJobs.delete(uniqueKey))
                   try {
@@ -212,14 +212,17 @@ const RabbitMQHelper = {
                     logger.warn('Failed to nack message after retry scheduling error', llo({ queueName, nackErr }))
                   }
                 }
-              } else if (options.requeueOnError) {
-                await utils.wait(options.retryDelayMs ?? 3000)
-                await RabbitMQHelper.executeWithMutex(() => RabbitMQHelper.activeJobs.delete(uniqueKey))
-                try {
-                  channel.nack(msg, false, true)
-                } catch (nackErr) {
-                  // A closed channel requeues unacknowledged deliveries itself.
-                  logger.warn('Failed to nack message after handler error', llo({ queueName, nackErr }))
+              } else {
+                logger.error('Error in messageHandler', llo({ queueName, data, error: handlerErr }))
+                if (options.requeueOnError) {
+                  await utils.wait(options.retryDelayMs ?? 3000)
+                  await RabbitMQHelper.executeWithMutex(() => RabbitMQHelper.activeJobs.delete(uniqueKey))
+                  try {
+                    channel.nack(msg, false, true)
+                  } catch (nackErr) {
+                    // A closed channel requeues unacknowledged deliveries itself.
+                    logger.warn('Failed to nack message after handler error', llo({ queueName, nackErr }))
+                  }
                 }
               }
             }

@@ -31,6 +31,9 @@ const WorkspaceSchema = {
 
   track: Joi.object({ accounts }),
 
+  // Each address can cost a provider call, so the request is smaller than the other account queries.
+  valuations: Joi.object({ accounts: accounts.max(50) }),
+
   governances: Joi.object({ accounts }),
 
   assets: Joi.object({

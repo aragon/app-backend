@@ -9,8 +9,8 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
     ports:
-      - '${RABBITMQ_AMQP_PORT}:${RABBITMQ_AMQP_PORT}'               # AMQP port
-      - '${RABBITMQ_MANAGEMENT_PORT}:${RABBITMQ_MANAGEMENT_PORT}'    # HTTP management UI
+      - "${RABBITMQ_AMQP_PORT}:${RABBITMQ_AMQP_PORT}" # AMQP port
+      - "${RABBITMQ_MANAGEMENT_PORT}:${RABBITMQ_MANAGEMENT_PORT}" # HTTP management UI
     healthcheck:
       test: [ "CMD-SHELL", "rabbitmqctl status" ]
       interval: 10s
@@ -36,7 +36,7 @@ services:
       rabbitmq:
         condition: service_healthy
     command: bash -c "pnpm wait:rabbitmq && pnpm mig:run && echo 'Migration Service completed'"
-    restart: "no"  # Don't restart after completion
+    restart: "no" # Don't restart after completion
     networks:
       - internal-net
 
@@ -49,14 +49,14 @@ services:
     build:
       context: .
     ports:
-      - '${SERVICES_API_PORT}:${SERVICES_API_PORT}'
+      - "${SERVICES_API_PORT}:${SERVICES_API_PORT}"
     env_file:
       - .env.aragon-api-${ENV_SUFFIX}
     depends_on:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-api"
     healthcheck:
-      test: ['CMD-SHELL', 'curl -f http://localhost:${SERVICES_API_PORT}/health || exit 1']
+      test: [ "CMD-SHELL", "curl -f http://localhost:${SERVICES_API_PORT}/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -72,14 +72,14 @@ services:
     build:
       context: .
     ports:
-      - '${SERVICES_ADMIN_API_PORT}:${SERVICES_ADMIN_API_PORT}'
+      - "${SERVICES_ADMIN_API_PORT}:${SERVICES_ADMIN_API_PORT}"
     env_file:
       - .env.aragon-admin-api-${ENV_SUFFIX}
     depends_on:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-admin-api"
     healthcheck:
-      test: ['CMD-SHELL', 'curl -f http://localhost:${SERVICES_ADMIN_API_PORT}/health || exit 1']
+      test: [ "CMD-SHELL", "curl -f http://localhost:${SERVICES_ADMIN_API_PORT}/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -100,7 +100,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-indexer"
     healthcheck:
-      test: ['CMD-SHELL', "pgrep -f 'service:aragon-indexer' > /dev/null || exit 1"]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-indexer' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -121,7 +121,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-dao"
     healthcheck:
-      test: [ 'CMD-SHELL', "pgrep -f 'service:aragon-dao' > /dev/null || exit 1" ]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-dao' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -142,7 +142,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-transfers"
     healthcheck:
-      test: [ 'CMD-SHELL', "pgrep -f 'service:aragon-transfers' > /dev/null || exit 1" ]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-transfers' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -163,7 +163,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-gateway"
     healthcheck:
-      test: [ 'CMD-SHELL', "pgrep -f 'service:aragon-gateway' > /dev/null || exit 1" ]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-gateway' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -183,7 +183,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-plugins"
     healthcheck:
-      test: [ 'CMD-SHELL', "pgrep -f 'service:aragon-plugins' > /dev/null || exit 1" ]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-plugins' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -206,7 +206,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-rates"
     healthcheck:
-      test: [ 'CMD-SHELL', "pgrep -f 'service:aragon-rates' > /dev/null || exit 1" ]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-rates' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -227,7 +227,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-requeue"
     healthcheck:
-      test: [ 'CMD-SHELL', "pgrep -f 'service:aragon-requeue' > /dev/null || exit 1" ]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-requeue' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -248,7 +248,7 @@ services:
       - rabbitmq
     command: bash -c "pnpm wait:rabbitmq && pnpm service:aragon-telegram"
     healthcheck:
-      test: ['CMD-SHELL', "pgrep -f 'service:aragon-telegram' > /dev/null || exit 1"]
+      test: [ "CMD-SHELL", "pgrep -f 'service:aragon-telegram' > /dev/null || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 10

@@ -1,4 +1,4 @@
-version: '3.7'
+version: "3.7"
 
 services:
   ### Services
@@ -135,7 +135,6 @@ services:
       - ./test/test.env
     command: bash -c 'pnpm wait:db & pnpm wait:rabbitmq & wait && pnpm test:unit-dep'
 
-
   ### Dependencies
 
   rabbitmq:
@@ -208,5 +207,3 @@ volumes:
   mongo1_data:
   mongo2_data:
   mongo3_data:
-
-

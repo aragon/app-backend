@@ -116,3 +116,22 @@ export interface IWorkspaceTodoTransaction {
   hasNonceRival: boolean
   transaction: ISafeMultisigTransaction
 }
+
+/** Whether an account has a value: a testnet has none, and a value that could not be read now is `unavailable`. */
+export type IWorkspaceValuationStatus = 'available' | 'unsupported' | 'unavailable'
+
+export interface IWorkspaceValuation extends IWorkspaceAccountRef {
+  status: IWorkspaceValuationStatus
+  /** Set when `status` is `available`. */
+  tvl?: {
+    /** Value the address holds on the network of the account, in USD with two decimals. */
+    usd: string
+    /** When the provider value was read, ISO 8601. It can be older than the request: values are cached. */
+    asOf: string
+  }
+  /**
+   * Set when `status` is `unavailable`, and when it is `unsupported` because the account is neither a DAO nor a
+   * Safe; `retryAfter` is in seconds.
+   */
+  error?: { code: string; retryAfter?: number }
+}

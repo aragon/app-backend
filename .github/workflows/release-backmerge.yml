@@ -15,8 +15,8 @@ run-name: Back-merge ${{ github.event.pull_request.head.ref }} → development
 
 on:
   pull_request:
-    types: [closed]
-    branches: [main]
+    types: [ closed ]
+    branches: [ main ]
 
 permissions:
   contents: read

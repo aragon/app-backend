@@ -70,7 +70,7 @@ jobs:
     uses: aragon/github-templates/.github/workflows/notify.yml@v1
     with:
       kind: message
-      message: '⚠️ *Rollback to `${{ inputs.tag }}` is code-only* — DB migrations are NOT reverted (roll-forward policy).'
+      message: "⚠️ *Rollback to `${{ inputs.tag }}` is code-only* — DB migrations are NOT reverted (roll-forward policy)."
       thread-ts: ${{ needs.rollback.outputs.slack-ts }}
       op-slack-bot-token-path: op://kv_backend2_infra/SLACK_BOT_TOKEN/credential
       op-slack-channel-id-path: op://kv_backend2_infra/SLACK_CHANNEL_ID/credential
