@@ -89,7 +89,7 @@
     "@grammyjs/runner": "^2.0.3",
     "@grammyjs/transformer-throttler": "^1.2.1",
     "@koa/multer": "^4.0.0",
-    "@koa/router": "^15.7.1",
+    "@koa/router": "^16.0.0",
     "@pinata/sdk": "^2.1.0",
     "@sentry/core": "11.27.0",
     "@sentry/node": "^11.27.0",
