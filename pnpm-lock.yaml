@@ -47,7 +47,7 @@ importers:
         version: 11.27.0
       '@typegoose/typegoose':
         specifier: ^13.6.0
-        version: 13.6.0(mongoose@9.13.4)
+        version: 13.6.0(mongoose@9.13.5)
       amqp-connection-manager:
         specifier: ^5.0.1
         version: 5.0.1(amqplib@2.4.4)
@@ -121,8 +121,8 @@ importers:
         specifier: ^0.6.0
         version: 0.6.0
       mongoose:
-        specifier: ^9.13.4
-        version: 9.13.4
+        specifier: ^9.13.5
+        version: 9.13.5
       multer:
         specifier: ^2.5.0
         version: 2.5.0
@@ -2535,8 +2535,8 @@ packages:
       socks:
         optional: true
 
-  mongoose@9.13.4:
-    resolution: {integrity: sha512-i7SGOvBc6eFxO/aDwNH8LpxFDXqcYPsmcQYuZ65xvYW2n5HILHGjj9HRICzqa5S7eHN3aPdmY1dDP3feGMHGdw==}
+  mongoose@9.13.5:
+    resolution: {integrity: sha512-+ZuNeMomvOm5A2SkvHZMzk5nllyw9TCT3bcdzeZFkxOBVJGtKgfHQk5aEuRaYcaB4YMKTwFpaPOCrWFiD9f9xg==}
     engines: {node: '>=20.19.0'}
 
   mpath@0.9.0:
@@ -4388,11 +4388,11 @@ snapshots:
 
   '@tsconfig/node16@1.0.4': {}
 
-  '@typegoose/typegoose@13.6.0(mongoose@9.13.4)':
+  '@typegoose/typegoose@13.6.0(mongoose@9.13.5)':
     dependencies:
       lodash: 4.18.1
       loglevel: 1.9.2
-      mongoose: 9.13.4
+      mongoose: 9.13.5
       reflect-metadata: 0.2.2
       semver: 7.8.6
       tslib: 2.9.1
@@ -5976,7 +5976,7 @@ snapshots:
       bson: 7.3.4
       mongodb-connection-string-url: 7.0.3
 
-  mongoose@9.13.4:
+  mongoose@9.13.5:
     dependencies:
       '@standard-schema/spec': 1.1.0
       kareem: 3.4.1
